@@ -1,5 +1,23 @@
 import polars as pl
 
+_FORMULA_TRIGGER_CHARS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_cell(value):
+    """Neutralizes CSV/formula injection: spreadsheet apps (Excel, Sheets,
+    LibreOffice) evaluate cells starting with =, +, -, @ (or leading
+    tab/CR) as formulas. Extracted values originate from user-uploaded
+    document images, so they're attacker-influenced and must be defused
+    before reaching a CSV a human will later open.
+    """
+    if isinstance(value, str) and value.startswith(_FORMULA_TRIGGER_CHARS):
+        return "'" + value
+    return value
+
+
+def _sanitize_row(row: dict) -> dict:
+    return {k: _sanitize_cell(v) for k, v in row.items()}
+
 
 def result_to_rows(result: dict) -> list[dict]:
     """Flattens one extraction result into a list of flat dict rows, so both
@@ -15,6 +33,6 @@ def result_to_rows(result: dict) -> list[dict]:
 
 
 def rows_to_csv(rows: list[dict]) -> str:
-    non_empty_rows = [row for row in rows if row] or [{"result": None}]
+    non_empty_rows = [_sanitize_row(row) for row in rows if row] or [{"result": None}]
     df = pl.DataFrame(non_empty_rows, infer_schema_length=None)
     return df.write_csv()
