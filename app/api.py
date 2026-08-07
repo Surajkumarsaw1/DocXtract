@@ -6,12 +6,14 @@ from flask import Blueprint, Response, jsonify, render_template, request
 from rq import Retry
 from werkzeug.datastructures import FileStorage
 
+from app.background import trigger_drain
 from app.config import Config
 from app.csv_export import result_to_rows, rows_to_csv
 from app.db import ExtractionResult, Job, ModelConfig, SessionLocal
 from app.logging_config import get_logger, log
 from app.model_resolver import resolve_model
 from app.queue import job_queue
+from app.reconcile import requeue_stale_jobs
 from app.schemas import CUSTOM_SCHEMA_NAME, InvoiceExtraction
 from app.storage import upload_image
 
@@ -93,6 +95,17 @@ def _enqueue(job_id: uuid.UUID) -> None:
     )
 
 
+def _reconcile_then_drain() -> None:
+    # Cheap bounded query — safe to run inline on the request path. Catches
+    # staleness fast while the service happens to be awake, rather than
+    # waiting for the next cron/local-worker cycle to notice.
+    try:
+        requeue_stale_jobs()
+    except Exception as exc:
+        log(logger, logging.WARNING, "reconcile.inline_failed", error_type=type(exc).__name__)
+    trigger_drain()
+
+
 @api.get("/")
 def index():
     return render_template(
@@ -121,6 +134,7 @@ def create_extraction():
 
     _enqueue(job_id)
     log(logger, logging.INFO, "extract.enqueued", job_id=str(job_id))
+    _reconcile_then_drain()
     return jsonify({"job_id": str(job_id), "status": "queued"}), 202
 
 
@@ -146,6 +160,7 @@ def create_bulk_extraction():
         _enqueue(job_id)
 
     log(logger, logging.INFO, "extract.bulk_enqueued", job_count=len(job_ids))
+    _reconcile_then_drain()
     return jsonify({"job_ids": [str(jid) for jid in job_ids], "status": "queued"}), 202
 
 
@@ -163,6 +178,12 @@ def get_extraction(job_id: str):
 
         response = {"status": job.status}
         if job.status == "failed":
+            response["error"] = job.error
+        elif job.status == "queued" and job.error and job.error.startswith("quota_exhausted:"):
+            # Not a failure — job.status is deliberately kept "queued" so it
+            # stays in the normal polling/retry path (see app/tasks.py's
+            # QuotaExhaustedError handling) — but the frontend still needs
+            # the reason to show something more honest than a bare "Queued".
             response["error"] = job.error
         elif job.status == "done":
             result = _latest_result(session, job.id)

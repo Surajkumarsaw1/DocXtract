@@ -1,12 +1,56 @@
 import json
+import re
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel
 
 from app.config import Config
 
 _client = genai.Client(api_key=Config.GEMINI_API_KEY)
+
+_RETRY_DELAY_RE = re.compile(r"^(\d+(?:\.\d+)?)s$")
+
+
+class QuotaExhaustedError(Exception):
+    """Raised instead of letting a long-lived quota/rate-limit error (daily
+    quota, or any 429 with no short retryDelay) fall into RQ's fast retry
+    backoff, which can't usefully resolve it. See app/tasks.py.
+    """
+
+
+def _retry_delay_seconds(exc: genai_errors.ClientError) -> float | None:
+    """Extracts google.rpc.RetryInfo.retryDelay (e.g. "34s") from a 429
+    ClientError's details, if present. Returns None if absent/unparseable —
+    callers should treat that as "unknown, assume long-lived" rather than
+    "definitely short", since an API response omitting RetryInfo gives no
+    basis for assuming a fast recovery.
+    """
+    details = getattr(exc, "details", None)
+    if not isinstance(details, dict):
+        return None
+
+    for entry in details.get("error", {}).get("details", []) or []:
+        if entry.get("@type", "").endswith("RetryInfo"):
+            match = _RETRY_DELAY_RE.match(str(entry.get("retryDelay", "")))
+            if match:
+                return float(match.group(1))
+    return None
+
+
+def _is_daily_quota(exc: genai_errors.ClientError) -> bool:
+    details = getattr(exc, "details", None)
+    if not isinstance(details, dict):
+        return False
+
+    for entry in details.get("error", {}).get("details", []) or []:
+        if entry.get("@type", "").endswith("QuotaFailure"):
+            for violation in entry.get("violations", []) or []:
+                quota_id = violation.get("quotaId", "")
+                if "PerDay" in quota_id:
+                    return True
+    return False
 
 EXTRACTION_PROMPT = (
     "Extract structured data from this document image (invoice or order slip). "
@@ -68,14 +112,22 @@ def extract(
     contents.append(types.Part.from_bytes(data=image_bytes, mime_type=mime_type))
     contents.append(prompt)
 
-    response = _client.models.generate_content(
-        model=model_name,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=schema,
-        ),
-    )
+    try:
+        response = _client.models.generate_content(
+            model=model_name,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=schema,
+            ),
+        )
+    except genai_errors.ClientError as exc:
+        if exc.code == 429:
+            delay = _retry_delay_seconds(exc)
+            is_short = delay is not None and delay <= Config.QUOTA_RETRY_DELAY_THRESHOLD_SECONDS
+            if not is_short or _is_daily_quota(exc):
+                raise QuotaExhaustedError(str(exc)) from exc
+        raise
 
     usage = response.usage_metadata
     return ExtractionResponse(

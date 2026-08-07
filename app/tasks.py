@@ -6,7 +6,7 @@ from rq import get_current_job
 
 from app.cleaning import clean_result
 from app.db import ExtractionResult, Job, SessionLocal
-from app.gemini_client import TABLE_EXTRACTION_PROMPT, ExampleImage, extract
+from app.gemini_client import TABLE_EXTRACTION_PROMPT, ExampleImage, QuotaExhaustedError, extract
 from app.logging_config import get_logger, log
 from app.schemas import CUSTOM_SCHEMA_NAME, get_schema
 from app.storage import download_image
@@ -80,6 +80,29 @@ def process_job(job_id: str) -> None:
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
             )
+
+        except QuotaExhaustedError as exc:
+            # Long-lived quota exhaustion (daily limit, or no short retryDelay
+            # given) won't resolve within RQ's fast [10,30,60]s backoff, so
+            # don't burn attempts on it — requeue without counting against
+            # MAX_JOB_ATTEMPTS and let the stale-job reconciliation sweep
+            # (app/reconcile.py, running on cron/local-worker cadence) retry
+            # it later instead. job.attempts was already incremented above;
+            # undo that since this isn't a real attempt at the API call cost.
+            job.attempts -= 1
+            job.status = "queued"
+            job.error = "quota_exhausted: retrying automatically, may take longer than usual"
+            session.commit()
+            log(
+                logger,
+                logging.WARNING,
+                "job.quota_exhausted",
+                job_id=str(job.id),
+                duration_ms=round((time.monotonic() - started) * 1000),
+            )
+            # Deliberately not re-raised: RQ's own retry/backoff isn't the
+            # right tool here (see above), so this ends the job run cleanly
+            # rather than triggering RQ's fast retry schedule.
 
         except Exception as exc:
             rq_job = get_current_job()

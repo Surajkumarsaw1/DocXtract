@@ -335,7 +335,10 @@ function setJobStatus(state, label, note) {
   }
 }
 
-function slowWaitNote(status, elapsedMs) {
+function slowWaitNote(status, elapsedMs, error) {
+  if (error && error.startsWith("quota_exhausted:")) {
+    return "Extraction is temporarily unavailable (API quota reached) — this job will retry automatically, which may take longer than usual.";
+  }
   if (status === "queued" && elapsedMs > QUEUED_SLOW_MS) {
     return "This can take a few minutes — jobs are processed in batches, not instantly.";
   }
@@ -365,7 +368,11 @@ async function startPoll(jobId) {
       return;
     }
 
-    setJobStatus(data.status, STATUS_META[data.status]?.label || data.status, slowWaitNote(data.status, elapsed));
+    setJobStatus(
+      data.status,
+      STATUS_META[data.status]?.label || data.status,
+      slowWaitNote(data.status, elapsed, data.error)
+    );
     setTimeout(tick, POLL_INTERVAL_MS);
   }
 
@@ -445,7 +452,7 @@ function startBulkPoll(jobIds, files) {
       } else {
         icon.className = `status-icon is-${data.status}`;
         text.className = `status-text is-${data.status}`;
-        const note = slowWaitNote(data.status, elapsed);
+        const note = slowWaitNote(data.status, elapsed, data.error);
         text.textContent = (STATUS_META[data.status]?.label || data.status) + (note ? " (slow)" : "");
         text.title = note || "";
       }

@@ -28,3 +28,14 @@ class Config:
     # Free-tier Gemini/Redis/DB quotas don't comfortably support large batches
     # in one request — keep this low by default, raise it once on a paid tier.
     MAX_BULK_FILES = int(os.environ.get("MAX_BULK_FILES", "10"))
+
+    # A job whose status hasn't moved in this long is assumed to have been
+    # dropped by whatever consumer (thread/cron/local worker) picked it up —
+    # see app/reconcile.py. Comfortably longer than a normal Gemini call plus
+    # RQ's own retry backoff (up to ~100s), short enough to catch real staleness.
+    STALE_JOB_TIMEOUT_SECONDS = int(os.environ.get("STALE_JOB_TIMEOUT_SECONDS", "600"))
+
+    # Above this, a Gemini quota/rate-limit error is treated as long-lived
+    # (daily-scale quota) rather than a short transient rate limit — see
+    # app/gemini_client.py's retry-delay classification.
+    QUOTA_RETRY_DELAY_THRESHOLD_SECONDS = int(os.environ.get("QUOTA_RETRY_DELAY_THRESHOLD_SECONDS", "120"))

@@ -16,10 +16,20 @@ from rq import SimpleWorker
 
 from app.logging_config import configure_logging, get_logger, log
 from app.queue import redis_conn
+from app.reconcile import requeue_stale_jobs
 
 if __name__ == "__main__":
     configure_logging()
     logger = get_logger("worker")
+
+    # Runs every burst (i.e. every cron tick / local-worker cycle) so stale
+    # jobs — dropped by a dead in-request thread, a killed process, or a
+    # deliberate quota-exhaustion requeue — get noticed and retried/failed
+    # even if nothing else ever picks them up. See app/reconcile.py.
+    requeued_count = requeue_stale_jobs()
+    if requeued_count:
+        log(logger, logging.INFO, "worker.reconciled_stale", count=requeued_count)
+
     worker = SimpleWorker(["extraction"], connection=redis_conn)
     log(logger, logging.INFO, "worker.burst_start")
     worker.work(burst=True)

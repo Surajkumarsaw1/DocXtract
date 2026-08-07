@@ -22,8 +22,11 @@ block is already there commented out).
 **One deviation from the SRS**: no free host offers an always-on worker
 process, so instead of a long-lived RQ worker blocking on `BRPOP`, the
 worker runs in **burst mode** (drains the queue, exits) on a 5-minute
-GitHub Actions cron (`.github/workflows/worker.yml`). Jobs process within
-a few minutes rather than instantly — acceptable for MVP polling UX.
+GitHub Actions cron (`.github/workflows/worker.yml`), plus an in-request
+fast path (see below) that drains the queue immediately whenever the API
+happens to be awake. Worst case (API asleep, fast path never fires) is
+still bounded by the cron. See "In-request fast path" and "Stale-job
+reconciliation" below for the full picture.
 
 ## 1. Provision free-tier services
 
@@ -121,3 +124,52 @@ python worker.py             # burst mode: drains queue once, exits
   and normalizes empty strings to `null`. Deliberately narrow — no date,
   currency, or cross-field normalization; see the checklist for the full
   list of what's still missing.
+- **In-request fast path** (`app/background.py`): after
+  `POST /api/v1/extract(/bulk)` enqueues a job, the API also submits a queue
+  drain to a small `ThreadPoolExecutor` in the same process — while Render
+  happens to be awake, this finishes a job in seconds instead of waiting up
+  to 5 minutes for the next cron tick. Requires gunicorn's `-k gthread`
+  worker class (set in `render.yaml`'s `startCommand`) — `gthread` keeps the
+  arbiter aware of threads spawned inside a worker process, unlike the
+  default `sync` worker, where a background thread risks being silently
+  orphaned if the worker process is recycled. Purely a latency optimization,
+  not a replacement for the cron: submission is best-effort (wrapped in
+  try/except, never affects the HTTP response), and the job is already
+  safely in Redis/DB regardless, so cron/the local worker still process it
+  if the thread never runs, dies, or Render is asleep.
+  **Implementation note**: this drains via RQ's real dequeue mechanism
+  (`Queue`/`Worker` internals, same as `worker.py`), but does *not* call
+  `Worker.work(burst=True)` directly — that method unconditionally installs
+  signal handlers, which raises `ValueError: signal only works in main
+  thread of the main interpreter` when called from a non-main thread
+  (confirmed by testing). `app/background.py` replicates `work()`'s
+  burst-mode loop manually (`bootstrap()` + `dequeue_job_and_maintain_ttl()`
+  + `execute_job()`) to avoid that call entirely.
+- **Stale-job reconciliation** (`app/reconcile.py:requeue_stale_jobs`): a
+  safety net independent of *why* a job stalled — a dead background thread,
+  a killed process, a cron token issue, or a deliberate quota-exhaustion
+  requeue (see below). Jobs stuck in `queued`/`processing` for longer than
+  `STALE_JOB_TIMEOUT_SECONDS` (default 600s) get re-enqueued (if
+  `attempts < MAX_JOB_ATTEMPTS`) or explicitly marked `failed` with a clear
+  reason — never silent indefinite limbo. Runs at the top of every
+  `worker.py` burst (so both the GitHub Actions cron and any local worker
+  loop execute it for free) and opportunistically inline on the request path
+  before the fast-path drain.
+- **Quota/rate-limit-aware error handling** (`app/gemini_client.py`,
+  `app/tasks.py`): a Gemini `429 RESOURCE_EXHAUSTED` is not automatically
+  treated as a generic transient error. The response's
+  `google.rpc.RetryInfo.retryDelay` (when present) and `QuotaFailure`
+  `quotaId` (daily vs. per-minute) are inspected: a short delay
+  (≤ `QUOTA_RETRY_DELAY_THRESHOLD_SECONDS`, default 120s) flows into RQ's
+  existing `Retry(max=3, interval=[10,30,60])` unchanged, since that
+  schedule already comfortably covers genuinely transient rate limits. A
+  long delay, a daily-scale `quotaId`, or no `RetryInfo` at all (treated
+  conservatively, since its absence gives no basis for assuming a fast
+  recovery) raises `QuotaExhaustedError` instead — the job is requeued
+  immediately without consuming an `attempts` slot, and the stale-job
+  reconciliation sweep picks it up later on a cadence that actually matches
+  quota recovery timescales, rather than burning through fast retries
+  against a quota that won't reset for hours. Verified against the
+  installed `google-genai==2.17.0` SDK source directly (its own retry logic
+  is opt-in via `http_options`, not on by default, so this is the only
+  retry layer in play) rather than assumed from docs alone.
