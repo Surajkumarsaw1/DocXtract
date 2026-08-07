@@ -5,7 +5,8 @@ Image → Gemini → structured JSON, for invoices and order slips. See
 
 Stack: Flask API + Flask/RQ worker, Postgres (Supabase), Redis (Upstash),
 object storage (Supabase Storage, S3-compatible — see note below), Gemini
-(Google AI Studio), plain HTML/CSS frontend. Everything runs on free tiers.
+(Google AI Studio), Polars for tabular/CSV assembly, plain HTML/CSS
+frontend. Everything runs on free tiers.
 
 **Object storage note**: the SRS and original plan called for Cloudflare
 R2 (10GB free, zero egress). R2 requires enabling billing on the Cloudflare
@@ -97,3 +98,11 @@ python worker.py             # burst mode: drains queue once, exits
   default forks a subprocess per job (`os.fork`), which doesn't exist on
   Windows. `SimpleWorker` runs jobs in-process instead; works the same on
   the GitHub Actions `ubuntu-latest` runner used in production.
+- `app/csv_export.py` builds CSVs with **Polars**, not the stdlib `csv`
+  module — result rows from different jobs (bulk export) or a job's own
+  fields can have different/missing keys, and `pl.DataFrame(rows,
+  infer_schema_length=None)` unions columns and fills gaps with nulls
+  automatically. One edge case handled explicitly: an all-empty rows list
+  (e.g. "no rows extracted") is a 0-width DataFrame, which Polars refuses
+  to write to CSV — `rows_to_csv` substitutes a single placeholder row
+  rather than letting that raise.

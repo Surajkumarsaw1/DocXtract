@@ -1,10 +1,12 @@
 import re
 import uuid
 
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, Response, jsonify, render_template, request
 from rq import Retry
+from werkzeug.datastructures import FileStorage
 
 from app.config import Config
+from app.csv_export import result_to_rows, rows_to_csv
 from app.db import ExtractionResult, Job, ModelConfig, SessionLocal
 from app.model_resolver import resolve_model
 from app.queue import job_queue
@@ -23,26 +25,41 @@ def _parse_fields(raw: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-@api.get("/")
-def index():
-    return render_template("index.html")
+class UploadError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        self.message = message
+        self.status = status
 
 
-@api.post("/api/v1/extract")
-def create_extraction():
-    if "file" not in request.files:
-        return jsonify({"error": "missing file"}), 400
-
-    file = request.files["file"]
-    if file.filename == "" or not _allowed_file(file.filename):
-        return jsonify({"error": "unsupported file type"}), 400
+def _upload_and_validate(file: FileStorage, label: str = "file") -> str:
+    if not file.filename:
+        raise UploadError(f"missing {label}")
+    if not _allowed_file(file.filename):
+        raise UploadError(f"unsupported {label} type")
 
     file_bytes = file.read()
     if len(file_bytes) > Config.MAX_UPLOAD_MB * 1024 * 1024:
-        return jsonify({"error": f"file exceeds {Config.MAX_UPLOAD_MB}MB limit"}), 400
+        raise UploadError(f"{label} exceeds {Config.MAX_UPLOAD_MB}MB limit")
 
     extension = file.filename.rsplit(".", 1)[1].lower()
-    image_key = upload_image(file_bytes, extension)
+    return upload_image(file_bytes, extension)
+
+
+def _upload_shared_example() -> str | None:
+    """Uploads the request's example_file once. Callers processing multiple
+    target files (bulk mode) must call this once and reuse the returned key —
+    FileStorage.read() consumes the underlying stream, so re-reading the same
+    example_file per target file would silently yield an empty upload on the
+    second and later calls.
+    """
+    example_file = request.files.get("example_file")
+    if example_file is not None and example_file.filename:
+        return _upload_and_validate(example_file, label="example file")
+    return None
+
+
+def _create_job(session, file: FileStorage, example_image_key: str | None) -> Job:
+    image_key = _upload_and_validate(file)
 
     model_override = request.form.get("model_name")
     model_name = resolve_model(model_override)
@@ -51,39 +68,72 @@ def create_extraction():
     custom_fields = _parse_fields(fields_raw) if fields_raw else None
     schema_name = CUSTOM_SCHEMA_NAME if custom_fields else request.form.get("schema_name", "default_invoice_v1")
 
-    example_image_key = None
-    example_file = request.files.get("example_file")
-    if example_file is not None and example_file.filename:
-        if not _allowed_file(example_file.filename):
-            return jsonify({"error": "unsupported example file type"}), 400
-        example_bytes = example_file.read()
-        if len(example_bytes) > Config.MAX_UPLOAD_MB * 1024 * 1024:
-            return jsonify({"error": f"example file exceeds {Config.MAX_UPLOAD_MB}MB limit"}), 400
-        example_extension = example_file.filename.rsplit(".", 1)[1].lower()
-        example_image_key = upload_image(example_bytes, example_extension)
-
     example_expected_output = request.form.get("example_expected_output", "").strip() or None
 
-    with SessionLocal() as session:
-        job = Job(
-            image_key=image_key,
-            model_name=model_name,
-            schema_name=schema_name,
-            custom_fields=custom_fields,
-            example_image_key=example_image_key,
-            example_expected_output=example_expected_output,
-        )
-        session.add(job)
-        session.commit()
-        job_id = job.id
+    job = Job(
+        image_key=image_key,
+        model_name=model_name,
+        schema_name=schema_name,
+        custom_fields=custom_fields,
+        example_image_key=example_image_key,
+        example_expected_output=example_expected_output,
+    )
+    session.add(job)
+    return job
 
+
+def _enqueue(job_id: uuid.UUID) -> None:
     job_queue.enqueue(
         "app.tasks.process_job",
         str(job_id),
         retry=Retry(max=3, interval=[10, 30, 60]),
     )
 
+
+@api.get("/")
+def index():
+    return render_template("index.html", max_bulk_files=Config.MAX_BULK_FILES)
+
+
+@api.post("/api/v1/extract")
+def create_extraction():
+    if "file" not in request.files:
+        return jsonify({"error": "missing file"}), 400
+
+    try:
+        example_image_key = _upload_shared_example()
+        with SessionLocal() as session:
+            job = _create_job(session, request.files["file"], example_image_key)
+            session.commit()
+            job_id = job.id
+    except UploadError as exc:
+        return jsonify({"error": exc.message}), exc.status
+
+    _enqueue(job_id)
     return jsonify({"job_id": str(job_id), "status": "queued"}), 202
+
+
+@api.post("/api/v1/extract/bulk")
+def create_bulk_extraction():
+    files = request.files.getlist("files")
+    if not files:
+        return jsonify({"error": "missing files"}), 400
+    if len(files) > Config.MAX_BULK_FILES:
+        return jsonify({"error": f"bulk upload limited to {Config.MAX_BULK_FILES} files"}), 400
+
+    try:
+        example_image_key = _upload_shared_example()
+        with SessionLocal() as session:
+            jobs = [_create_job(session, f, example_image_key) for f in files]
+            session.commit()
+            job_ids = [job.id for job in jobs]
+    except UploadError as exc:
+        return jsonify({"error": exc.message}), exc.status
+
+    for job_id in job_ids:
+        _enqueue(job_id)
+
+    return jsonify({"job_ids": [str(jid) for jid in job_ids], "status": "queued"}), 202
 
 
 @api.get("/api/v1/extract/<job_id>")
@@ -102,17 +152,84 @@ def get_extraction(job_id: str):
         if job.status == "failed":
             response["error"] = job.error
         elif job.status == "done":
-            result = (
-                session.query(ExtractionResult)
-                .filter_by(job_id=job.id)
-                .order_by(ExtractionResult.created_at.desc())
-                .first()
-            )
+            result = _latest_result(session, job.id)
             if result:
                 response["result"] = result.result_json
                 response["model_used"] = result.model_used
 
         return jsonify(response)
+
+
+def _latest_result(session, job_id: uuid.UUID) -> ExtractionResult | None:
+    return (
+        session.query(ExtractionResult)
+        .filter_by(job_id=job_id)
+        .order_by(ExtractionResult.created_at.desc())
+        .first()
+    )
+
+
+@api.get("/api/v1/extract/<job_id>/csv")
+def get_extraction_csv(job_id: str):
+    try:
+        job_uuid = uuid.UUID(job_id)
+    except ValueError:
+        return jsonify({"error": "invalid job_id"}), 400
+
+    with SessionLocal() as session:
+        job = session.get(Job, job_uuid)
+        if job is None:
+            return jsonify({"error": "job not found"}), 404
+        if job.status != "done":
+            return jsonify({"error": f"job is not done (status: {job.status})"}), 409
+
+        result = _latest_result(session, job.id)
+        if result is None:
+            return jsonify({"error": "no result available"}), 404
+
+        rows = result_to_rows(result.result_json)
+
+    csv_text = rows_to_csv(rows)
+    return Response(
+        csv_text,
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=extraction-{job_id}.csv"},
+    )
+
+
+@api.get("/api/v1/extract/csv")
+def get_bulk_extraction_csv():
+    job_ids_raw = request.args.get("job_ids", "")
+    job_ids = [j.strip() for j in job_ids_raw.split(",") if j.strip()]
+    if not job_ids:
+        return jsonify({"error": "missing job_ids query param (comma-separated)"}), 400
+
+    try:
+        job_uuids = [uuid.UUID(j) for j in job_ids]
+    except ValueError:
+        return jsonify({"error": "invalid job_id in job_ids"}), 400
+
+    all_rows: list[dict] = []
+    with SessionLocal() as session:
+        for job_uuid in job_uuids:
+            job = session.get(Job, job_uuid)
+            if job is None or job.status != "done":
+                continue
+            result = _latest_result(session, job.id)
+            if result is None:
+                continue
+            for row in result_to_rows(result.result_json):
+                all_rows.append({"source_file": job.image_key, **row})
+
+    if not all_rows:
+        return jsonify({"error": "no completed jobs with results found for the given job_ids"}), 404
+
+    csv_text = rows_to_csv(all_rows)
+    return Response(
+        csv_text,
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=extraction-bulk.csv"},
+    )
 
 
 @api.get("/api/v1/models")

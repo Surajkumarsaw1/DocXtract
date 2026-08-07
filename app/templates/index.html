@@ -4,53 +4,80 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Document Extraction</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
   <main>
-    <h1>Document Extraction</h1>
+    <header class="page-header">
+      <h1>Document Extraction</h1>
+      <p class="page-subtitle">Upload an invoice image and get structured, editable fields back.</p>
+    </header>
 
-    <form id="upload-form">
-      <input type="file" id="file-input" name="file" accept=".png,.jpg,.jpeg,.webp" required>
+    <form id="upload-form" class="apple-card">
+      <div class="field field-inline">
+        <input type="checkbox" id="bulk-toggle">
+        <label for="bulk-toggle" class="checkbox-label">
+          Bulk upload (up to {{ max_bulk_files }} files at once)
+        </label>
+      </div>
 
-      <label for="fields-input">
-        Fields to extract (optional) — comma, tab, or newline separated.
-        Leave blank to use the default invoice fields.
-      </label>
-      <textarea
-        id="fields-input"
-        name="fields"
-        rows="3"
-        placeholder="SL&#9;DATE&#9;VEHICLE NO.&#9;WEIGHT&#9;RATE&#9;TOTAL&#9;HSD&#9;CASH&#9;AC&#9;SHORTAGE&#9;COMMISSION&#9;BALANCE&#9;FROM&#9;TO"
-      ></textarea>
+      <div class="field">
+        <label for="file-input" id="file-input-label">Document</label>
+        <input type="file" id="file-input" name="file" accept=".png,.jpg,.jpeg,.webp" required>
+      </div>
+
+      <div class="field">
+        <label for="fields-input">
+          Fields to extract (optional) — comma, tab, or newline separated.
+          Leave blank to use the default invoice fields.
+        </label>
+        <textarea
+          id="fields-input"
+          name="fields"
+          rows="3"
+          placeholder="SL&#9;DATE&#9;VEHICLE NO.&#9;WEIGHT&#9;RATE&#9;TOTAL&#9;HSD&#9;CASH&#9;AC&#9;SHORTAGE&#9;COMMISSION&#9;BALANCE&#9;FROM&#9;TO"
+        ></textarea>
+      </div>
 
       <details id="example-details">
         <summary>Add a sample image + expected output (optional, improves accuracy)</summary>
 
-        <label for="example-file-input">
-          Sample image — a similar document you already know the correct values for.
-        </label>
-        <input type="file" id="example-file-input" name="example_file" accept=".png,.jpg,.jpeg,.webp">
+        <div class="field">
+          <label for="example-file-input">
+            Sample image — a similar document you already know the correct values for.
+          </label>
+          <input type="file" id="example-file-input" name="example_file" accept=".png,.jpg,.jpeg,.webp">
+        </div>
 
-        <label for="example-output-input">
-          Expected output for the sample (optional) — plain text, e.g.
-          "vehicle_no: NL01D-7170, weight: 28.240, rate: 3040 (per unit weight), from: BOKARO, to: SAGAR".
-          An explanation of how you read a tricky field is welcome, not just the value.
-        </label>
-        <textarea
-          id="example-output-input"
-          name="example_expected_output"
-          rows="4"
-          placeholder="field: value — explanation if the mapping isn't obvious"
-        ></textarea>
+        <div class="field">
+          <label for="example-output-input">
+            Expected output for the sample (optional) — plain text, e.g.
+            "vehicle_no: NL01D-7170, weight: 28.240, rate: 3040 (per unit weight), from: BOKARO, to: SAGAR".
+            An explanation of how you read a tricky field is welcome, not just the value.
+          </label>
+          <textarea
+            id="example-output-input"
+            name="example_expected_output"
+            rows="4"
+            placeholder="field: value — explanation if the mapping isn't obvious"
+          ></textarea>
+        </div>
       </details>
 
-      <button type="submit">Extract</button>
+      <button type="submit" class="btn-primary">Extract</button>
     </form>
 
     <p id="status" hidden></p>
+    <ul id="bulk-status-list" hidden></ul>
 
-    <div id="result-container" hidden>
+    <div id="result-toolbar" hidden>
+      <button type="button" id="download-csv-btn" class="btn-secondary">Download CSV</button>
+    </div>
+
+    <div id="result-container" class="apple-card" hidden>
       <table id="result-table">
         <thead></thead>
         <tbody></tbody>

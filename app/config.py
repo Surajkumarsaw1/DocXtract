@@ -24,3 +24,7 @@ class Config:
     MAX_JOB_ATTEMPTS = int(os.environ.get("MAX_JOB_ATTEMPTS", "3"))
     MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "10"))
     ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
+
+    # Free-tier Gemini/Redis/DB quotas don't comfortably support large batches
+    # in one request — keep this low by default, raise it once on a paid tier.
+    MAX_BULK_FILES = int(os.environ.get("MAX_BULK_FILES", "10"))
