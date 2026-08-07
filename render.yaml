@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: docxtract-api
+    runtime: python
+    repo: https://github.com/Surajkumarsaw1/DocXtract
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn wsgi:app
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DEFAULT_GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: STORAGE_ACCESS_KEY_ID
+        sync: false
+      - key: STORAGE_SECRET_ACCESS_KEY
+        sync: false
+      - key: STORAGE_BUCKET
+        value: doc-extraction-uploads
+      - key: STORAGE_ENDPOINT
+        sync: false
+      - key: STORAGE_REGION
+        sync: false
+      - key: MAX_JOB_ATTEMPTS
+        value: "3"
+      - key: MAX_BULK_FILES
+        value: "10"
