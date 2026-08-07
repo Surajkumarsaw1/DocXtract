@@ -46,11 +46,28 @@ def _run() -> None:
     # to keep this module's only-if-needed dependency (rq.SimpleWorker) out
     # of api.py's own import graph.
     from rq import SimpleWorker
+    from rq.timeouts import TimerDeathPenalty
 
     from app.queue import redis_conn
 
     try:
+        # death_penalty_class=TimerDeathPenalty is required, not optional:
+        # RQ's default (UnixSignalDeathPenalty, picked automatically whenever
+        # signal.SIGALRM exists — true on Render's Linux runner, but NOT on
+        # Windows, which is why local testing didn't catch this) installs a
+        # SIGALRM handler inside perform_job's per-job timeout on every
+        # single job, not just once at worker startup. That raises the same
+        # "signal only works in main thread" ValueError as work()'s own
+        # signal handlers (see the note below) — confirmed in production
+        # (Render logs) after local-only testing missed it, since Windows
+        # has no SIGALRM and silently uses TimerDeathPenalty already.
+        # TimerDeathPenalty uses threading.Timer instead, which works
+        # correctly from any thread.
+        # death_penalty_class is a class attribute, not a constructor
+        # parameter (confirmed against SimpleWorker.__init__'s actual
+        # signature) — set it on the instance after construction.
         worker = SimpleWorker(["extraction"], connection=redis_conn)
+        worker.death_penalty_class = TimerDeathPenalty
         # Deliberately not worker.work(burst=True): that method unconditionally
         # calls _install_signal_handlers(), which raises ValueError outside the
         # main thread ("signal only works in main thread of the main
