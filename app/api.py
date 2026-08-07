@@ -12,7 +12,7 @@ from app.db import ExtractionResult, Job, ModelConfig, SessionLocal
 from app.logging_config import get_logger, log
 from app.model_resolver import resolve_model
 from app.queue import job_queue
-from app.schemas import CUSTOM_SCHEMA_NAME
+from app.schemas import CUSTOM_SCHEMA_NAME, InvoiceExtraction
 from app.storage import upload_image
 
 api = Blueprint("api", __name__)
@@ -95,7 +95,13 @@ def _enqueue(job_id: uuid.UUID) -> None:
 
 @api.get("/")
 def index():
-    return render_template("index.html", max_bulk_files=Config.MAX_BULK_FILES)
+    return render_template(
+        "index.html",
+        max_bulk_files=Config.MAX_BULK_FILES,
+        allowed_extensions=sorted(Config.ALLOWED_EXTENSIONS),
+        max_upload_mb=Config.MAX_UPLOAD_MB,
+        default_fields=list(InvoiceExtraction.model_fields.keys()),
+    )
 
 
 @api.post("/api/v1/extract")

@@ -16,7 +16,12 @@
       <p class="page-subtitle">Upload an invoice image and get structured, editable fields back.</p>
     </header>
 
-    <form id="upload-form" class="apple-card">
+    <form
+      id="upload-form"
+      class="apple-card"
+      data-allowed-extensions="{{ allowed_extensions | join(',') }}"
+      data-max-upload-mb="{{ max_upload_mb }}"
+    >
       <div class="field field-inline">
         <input type="checkbox" id="bulk-toggle">
         <label for="bulk-toggle" class="checkbox-label">
@@ -26,13 +31,22 @@
 
       <div class="field">
         <label for="file-input" id="file-input-label">Document</label>
-        <input type="file" id="file-input" name="file" accept=".png,.jpg,.jpeg,.webp" required>
+        <div id="dropzone" class="dropzone">
+          <input type="file" id="file-input" name="file" accept=".png,.jpg,.jpeg,.webp" required>
+          <p class="dropzone-hint">
+            Drag and drop, or click to browse — {{ allowed_extensions | join(', ') }},
+            up to {{ max_upload_mb }}MB
+          </p>
+          <div id="file-preview-list" class="file-preview-list" hidden></div>
+        </div>
+        <p id="file-validation-error" class="validation-error" hidden></p>
       </div>
 
       <div class="field">
         <label for="fields-input">
           Fields to extract (optional) — comma, tab, or newline separated.
-          Leave blank to use the default invoice fields.
+          Leave blank to use the default invoice fields:
+          {{ default_fields | join(', ') }}.
         </label>
         <textarea
           id="fields-input"
@@ -40,6 +54,12 @@
           rows="3"
           placeholder="SL&#9;DATE&#9;VEHICLE NO.&#9;WEIGHT&#9;RATE&#9;TOTAL&#9;HSD&#9;CASH&#9;AC&#9;SHORTAGE&#9;COMMISSION&#9;BALANCE&#9;FROM&#9;TO"
         ></textarea>
+        <p class="field-hint">
+          Column headers in the result are lowercased, with spaces and
+          punctuation replaced by underscores (e.g. "Vehicle No." becomes
+          "vehicle_no"). In bulk mode, these fields and the sample image
+          below apply to every file in the batch, not per-file.
+        </p>
       </div>
 
       <details id="example-details">
@@ -48,15 +68,24 @@
         <div class="field">
           <label for="example-file-input">
             Sample image — a similar document you already know the correct values for.
+            Used for this submission only — not saved for future uploads.
           </label>
-          <input type="file" id="example-file-input" name="example_file" accept=".png,.jpg,.jpeg,.webp">
+          <div id="example-dropzone" class="dropzone">
+            <input type="file" id="example-file-input" name="example_file" accept=".png,.jpg,.jpeg,.webp">
+            <p class="dropzone-hint">
+              Drag and drop, or click to browse — {{ allowed_extensions | join(', ') }},
+              up to {{ max_upload_mb }}MB
+            </p>
+            <div id="example-file-preview-list" class="file-preview-list" hidden></div>
+          </div>
+          <p id="example-file-validation-error" class="validation-error" hidden></p>
         </div>
 
         <div class="field">
           <label for="example-output-input">
-            Expected output for the sample (optional) — plain text, e.g.
-            "vehicle_no: NL01D-7170, weight: 28.240, rate: 3040 (per unit weight), from: BOKARO, to: SAGAR".
-            An explanation of how you read a tricky field is welcome, not just the value.
+            Expected output for the sample (optional) — no required format, plain
+            text works. "field: value" is just a convenient style, not a rule — a
+            full sentence explaining how you read a tricky field works just as well.
           </label>
           <textarea
             id="example-output-input"
@@ -70,7 +99,17 @@
       <button type="submit" class="btn-primary">Extract</button>
     </form>
 
-    <p id="status" hidden></p>
+    <div id="upload-progress-container" hidden>
+      <div id="upload-progress-bar"><div id="upload-progress-fill"></div></div>
+      <p id="upload-progress-label"></p>
+    </div>
+
+    <div id="status" class="status-badge" hidden>
+      <span id="status-icon" class="status-icon" aria-hidden="true"></span>
+      <span id="status-text"></span>
+    </div>
+
+    <div id="bulk-summary" class="bulk-summary" hidden></div>
     <ul id="bulk-status-list" hidden></ul>
 
     <div id="result-toolbar" hidden>
