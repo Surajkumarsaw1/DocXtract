@@ -10,10 +10,17 @@ Worker requires fork — unavailable on Windows and unnecessary for a
 short-lived burst run in CI (ubuntu-latest also works fine with either).
 """
 
+import logging
+
 from rq import SimpleWorker
 
+from app.logging_config import configure_logging, get_logger, log
 from app.queue import redis_conn
 
 if __name__ == "__main__":
+    configure_logging()
+    logger = get_logger("worker")
     worker = SimpleWorker(["extraction"], connection=redis_conn)
+    log(logger, logging.INFO, "worker.burst_start")
     worker.work(burst=True)
+    log(logger, logging.INFO, "worker.burst_end")

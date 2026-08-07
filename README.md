@@ -106,3 +106,18 @@ python worker.py             # burst mode: drains queue once, exits
   (e.g. "no rows extracted") is a 0-width DataFrame, which Polars refuses
   to write to CSV — `rows_to_csv` substitutes a single placeholder row
   rather than letting that raise.
+- **Structured logging** (`app/logging_config.py`): both the API (`wsgi.py`)
+  and the burst worker (`worker.py`) emit JSON log lines to stdout at job
+  lifecycle points (enqueued, processing, done, error). PII-safe by
+  convention, not by scrubbing — log calls only ever pass `job_id`, status,
+  model name, token counts, timing, and error type/message; the raw
+  extraction result (`result_json`, which contains real document data like
+  names and amounts) and the few-shot `example_expected_output` are never
+  logged. See `data-pipeline-checklist.md` section 9 for the gaps (no
+  automated redaction lint rule, no log aggregation/retention policy).
+- **Minimal cleaning stage** (`app/cleaning.py`): applied in `app/tasks.py`
+  right before a result is persisted. Recursively trims/collapses
+  whitespace on every string field (including nested `line_items`/`rows`)
+  and normalizes empty strings to `null`. Deliberately narrow — no date,
+  currency, or cross-field normalization; see the checklist for the full
+  list of what's still missing.

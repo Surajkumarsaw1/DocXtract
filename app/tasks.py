@@ -1,26 +1,40 @@
+import logging
 import mimetypes
+import time
 
 from rq import get_current_job
 
+from app.cleaning import clean_result
 from app.db import ExtractionResult, Job, SessionLocal
 from app.gemini_client import TABLE_EXTRACTION_PROMPT, ExampleImage, extract
+from app.logging_config import get_logger, log
 from app.schemas import CUSTOM_SCHEMA_NAME, get_schema
 from app.storage import download_image
+
+logger = get_logger("tasks")
 
 
 def process_job(job_id: str) -> None:
     """Runs under RQ. Unhandled exceptions (429/5xx from Gemini) propagate so
     RQ's Retry(max=3, interval=[10, 30, 60]) backoff, set at enqueue time, kicks in.
+
+    Logging here must never include result_json, example_expected_output, or
+    raw file bytes — those can contain PII lifted straight from the uploaded
+    document (vendor names, amounts, etc). Only job_id, status, model, timing,
+    and error class/message are logged.
     """
     with SessionLocal() as session:
         job = session.get(Job, job_id)
         if job is None:
+            log(logger, logging.WARNING, "job.not_found", job_id=str(job_id))
             return
 
         job.status = "processing"
         job.attempts += 1
         session.commit()
+        log(logger, logging.INFO, "job.processing", job_id=str(job.id), attempt=job.attempts, model=job.model_name)
 
+        started = time.monotonic()
         try:
             image_bytes = download_image(job.image_key)
             mime_type = mimetypes.guess_type(job.image_key)[0] or "image/jpeg"
@@ -43,10 +57,12 @@ def process_job(job_id: str) -> None:
             else:
                 result = extract(image_bytes, mime_type, job.model_name, schema, example=example)
 
+            cleaned_data = clean_result(result.data)
+
             session.add(
                 ExtractionResult(
                     job_id=job.id,
-                    result_json=result.data,
+                    result_json=cleaned_data,
                     model_used=job.model_name,
                     input_tokens=result.input_tokens,
                     output_tokens=result.output_tokens,
@@ -55,6 +71,15 @@ def process_job(job_id: str) -> None:
             job.status = "done"
             job.error = None
             session.commit()
+            log(
+                logger,
+                logging.INFO,
+                "job.done",
+                job_id=str(job.id),
+                duration_ms=round((time.monotonic() - started) * 1000),
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
+            )
 
         except Exception as exc:
             rq_job = get_current_job()
@@ -62,4 +87,14 @@ def process_job(job_id: str) -> None:
             job.status = "queued" if retries_left else "failed"
             job.error = str(exc)
             session.commit()
+            log(
+                logger,
+                logging.ERROR,
+                "job.error",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                retries_left=retries_left,
+                next_status=job.status,
+                duration_ms=round((time.monotonic() - started) * 1000),
+            )
             raise

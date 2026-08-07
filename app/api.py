@@ -1,3 +1,4 @@
+import logging
 import re
 import uuid
 
@@ -8,12 +9,14 @@ from werkzeug.datastructures import FileStorage
 from app.config import Config
 from app.csv_export import result_to_rows, rows_to_csv
 from app.db import ExtractionResult, Job, ModelConfig, SessionLocal
+from app.logging_config import get_logger, log
 from app.model_resolver import resolve_model
 from app.queue import job_queue
 from app.schemas import CUSTOM_SCHEMA_NAME
 from app.storage import upload_image
 
 api = Blueprint("api", __name__)
+logger = get_logger("api")
 
 
 def _allowed_file(filename: str) -> bool:
@@ -107,9 +110,11 @@ def create_extraction():
             session.commit()
             job_id = job.id
     except UploadError as exc:
+        log(logger, logging.WARNING, "extract.upload_rejected", reason=exc.message)
         return jsonify({"error": exc.message}), exc.status
 
     _enqueue(job_id)
+    log(logger, logging.INFO, "extract.enqueued", job_id=str(job_id))
     return jsonify({"job_id": str(job_id), "status": "queued"}), 202
 
 
@@ -128,11 +133,13 @@ def create_bulk_extraction():
             session.commit()
             job_ids = [job.id for job in jobs]
     except UploadError as exc:
+        log(logger, logging.WARNING, "extract.bulk_upload_rejected", reason=exc.message)
         return jsonify({"error": exc.message}), exc.status
 
     for job_id in job_ids:
         _enqueue(job_id)
 
+    log(logger, logging.INFO, "extract.bulk_enqueued", job_count=len(job_ids))
     return jsonify({"job_ids": [str(jid) for jid in job_ids], "status": "queued"}), 202
 
 
