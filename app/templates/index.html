@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Document Extraction</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main>
+    <h1>Document Extraction</h1>
+
+    <form id="upload-form">
+      <input type="file" id="file-input" name="file" accept=".png,.jpg,.jpeg,.webp" required>
+
+      <label for="fields-input">
+        Fields to extract (optional) — comma, tab, or newline separated.
+        Leave blank to use the default invoice fields.
+      </label>
+      <textarea
+        id="fields-input"
+        name="fields"
+        rows="3"
+        placeholder="SL&#9;DATE&#9;VEHICLE NO.&#9;WEIGHT&#9;RATE&#9;TOTAL&#9;HSD&#9;CASH&#9;AC&#9;SHORTAGE&#9;COMMISSION&#9;BALANCE&#9;FROM&#9;TO"
+      ></textarea>
+
+      <details id="example-details">
+        <summary>Add a sample image + expected output (optional, improves accuracy)</summary>
+
+        <label for="example-file-input">
+          Sample image — a similar document you already know the correct values for.
+        </label>
+        <input type="file" id="example-file-input" name="example_file" accept=".png,.jpg,.jpeg,.webp">
+
+        <label for="example-output-input">
+          Expected output for the sample (optional) — plain text, e.g.
+          "vehicle_no: NL01D-7170, weight: 28.240, rate: 3040 (per unit weight), from: BOKARO, to: SAGAR".
+          An explanation of how you read a tricky field is welcome, not just the value.
+        </label>
+        <textarea
+          id="example-output-input"
+          name="example_expected_output"
+          rows="4"
+          placeholder="field: value — explanation if the mapping isn't obvious"
+        ></textarea>
+      </details>
+
+      <button type="submit">Extract</button>
+    </form>
+
+    <p id="status" hidden></p>
+
+    <div id="result-container" hidden>
+      <table id="result-table">
+        <thead></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </main>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
