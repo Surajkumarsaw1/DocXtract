@@ -44,6 +44,14 @@ def requeue_stale_jobs() -> int:
                 job.error = "stale: no worker completed this job"
                 log(logger, logging.ERROR, "reconcile.failed_stale", job_id=str(job.id), attempts=job.attempts)
             else:
+                # Counts as an attempt even though process_job never ran —
+                # otherwise a job that's stale because it never starts (e.g.
+                # every consumer dies before dequeue) has attempts stuck at 0
+                # forever, since that counter only increments inside
+                # process_job itself, and would cycle
+                # queued -> stale -> requeued indefinitely instead of ever
+                # reaching MAX_JOB_ATTEMPTS and terminating as failed.
+                job.attempts += 1
                 job.status = "queued"
                 log(logger, logging.WARNING, "reconcile.requeued_stale", job_id=str(job.id), attempts=job.attempts)
                 job_queue.enqueue(
