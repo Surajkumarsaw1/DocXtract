@@ -58,6 +58,35 @@ In a second terminal, to process jobs locally without waiting for the cron:
 python worker.py             # burst mode: drains queue once, exits
 ```
 
+### Docker (matches Render's runtime — use for anything Linux/gunicorn-specific)
+
+A native venv on Windows or macOS is fine for most iteration, but it **hides
+Linux-only bugs**. Concrete example: RQ's `perform_job` installs a
+`SIGALRM`-based per-job timeout by default whenever `signal.SIGALRM` exists
+— true on Render's Linux runner, but Windows has no `SIGALRM`, so the same
+code silently uses a different (thread-safe) code path there. A background-
+thread bug (`ValueError: signal only works in main thread of the main
+interpreter`) shipped to production and passed local testing cleanly for
+exactly this reason — see `app/background.py`'s comments for the full story.
+
+Use the Dockerfile (`python:3.12-slim`, same `gunicorn -k gthread` command
+as `render.yaml`'s `startCommand`) to test anything that touches gunicorn
+worker classes, threading, signal handling, or other OS-level behavior
+before it ships:
+
+```
+docker build -t docxtract-test .
+docker run -d --name docxtract-test --env-file .env -p 5001:5000 docxtract-test
+docker logs -f docxtract-test        # structured JSON logs, same as production
+docker stop docxtract-test && docker rm docxtract-test
+```
+
+Uses your real `.env` (via `--env-file`, never baked into the image — see
+`.dockerignore`), so it talks to the same Supabase/Upstash/Gemini backends
+as native local runs. Not a replacement for local iteration (slower build
+cycle), but the right tool whenever the change under test could plausibly
+behave differently on Linux than on your host OS.
+
 ## 3. Deploy
 
 - **API**: push to Render as a free web service (`gunicorn wsgi:app`). It
