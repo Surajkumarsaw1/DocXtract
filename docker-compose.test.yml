@@ -1,0 +1,139 @@
+name: docxtract-test
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    ports:
+      - "55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "56379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # S3-compatible storage standing in for Supabase Storage's S3 gateway
+  # (app/storage.py talks to any S3-compatible endpoint via boto3).
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: test-access-key
+      MINIO_ROOT_PASSWORD: test-secret-key
+    ports:
+      - "59000:9000"
+      - "59001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # One-shot: creates the storage bucket, runs alembic migrations (schema)
+  # and init_db.py (seed data) against the postgres service above, then
+  # exits. Integration/e2e tests depend on this completing successfully
+  # before they run.
+  test-setup:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      GEMINI_API_KEY: test-gemini-key
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/postgres
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ACCESS_KEY_ID: test-access-key
+      STORAGE_SECRET_ACCESS_KEY: test-secret-key
+      STORAGE_BUCKET: doc-extraction-uploads
+      STORAGE_ENDPOINT: http://minio:9000
+      STORAGE_REGION: auto
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        pip install -q boto3 && python -c "
+        import boto3
+        from botocore.config import Config as BotoConfig
+        from botocore.exceptions import ClientError
+        c = boto3.client('s3', endpoint_url='http://minio:9000',
+            aws_access_key_id='test-access-key', aws_secret_access_key='test-secret-key',
+            config=BotoConfig(s3={'addressing_style': 'path'}))
+        try:
+            c.create_bucket(Bucket='doc-extraction-uploads')
+        except ClientError as e:
+            if 'BucketAlreadyOwnedByYou' not in str(e):
+                raise
+        " &&
+        alembic upgrade head &&
+        python init_db.py
+
+  # Full app stack (web + worker) for e2e tests to hit over real HTTP.
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      test-setup:
+        condition: service_completed_successfully
+    environment:
+      GEMINI_API_KEY: test-gemini-key
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/postgres
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ACCESS_KEY_ID: test-access-key
+      STORAGE_SECRET_ACCESS_KEY: test-secret-key
+      STORAGE_BUCKET: doc-extraction-uploads
+      STORAGE_ENDPOINT: http://minio:9000
+      STORAGE_REGION: auto
+      RATE_LIMIT_EXTRACT: "1000 per hour"
+      # Short on purpose for e2e: RQ's own Retry(interval=[10,30,60]) never
+      # actually fires without a running RQ scheduler thread (not wired up
+      # in this app — see worker.py/app/background.py, both use
+      # SimpleWorker.work(burst=True), which drains only what's immediately
+      # queued). app/reconcile.py's stale-job sweep is what actually
+      # recovers a job stuck mid-retry; a short timeout here lets the e2e
+      # test observe that recovery within a reasonable wait instead of the
+      # 600s production default.
+      STALE_JOB_TIMEOUT_SECONDS: "15"
+    ports:
+      - "58000:5000"
+    command: ["gunicorn", "-k", "gthread", "--threads", "4", "--timeout", "120", "wsgi:app", "-b", "0.0.0.0:5000"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      test-setup:
+        condition: service_completed_successfully
+    environment:
+      GEMINI_API_KEY: test-gemini-key
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/postgres
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ACCESS_KEY_ID: test-access-key
+      STORAGE_SECRET_ACCESS_KEY: test-secret-key
+      STORAGE_BUCKET: doc-extraction-uploads
+      STORAGE_ENDPOINT: http://minio:9000
+      STORAGE_REGION: auto
+      STALE_JOB_TIMEOUT_SECONDS: "15"
+    # Burst-mode worker re-run on a short loop rather than a single burst,
+    # since e2e tests enqueue jobs after this container starts.
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        while true; do python worker.py; sleep 2; done

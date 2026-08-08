@@ -108,7 +108,12 @@ def process_job(job_id: str) -> None:
             rq_job = get_current_job()
             retries_left = rq_job.retries_left if rq_job else 0
             job.status = "queued" if retries_left else "failed"
-            job.error = str(exc)
+            # job.error is returned verbatim to API clients (GET
+            # /api/v1/extract/<job_id>) — store only the exception class, not
+            # str(exc), since a raw exception message (e.g. from boto3) could
+            # embed request internals we don't want exposed to callers. Full
+            # detail still goes to the structured log below.
+            job.error = f"{type(exc).__name__}: an internal error occurred"
             session.commit()
             log(
                 logger,

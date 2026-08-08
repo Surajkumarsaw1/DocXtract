@@ -25,6 +25,11 @@ class Config:
     MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "10"))
     ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 
+    # Free-text example-output field is attacker-influenced (see
+    # docs/reviews/security-review.md finding 2) — bound its length so a submitter can't
+    # pad the prompt with an arbitrarily large injection payload.
+    MAX_EXAMPLE_OUTPUT_CHARS = int(os.environ.get("MAX_EXAMPLE_OUTPUT_CHARS", "2000"))
+
     # Free-tier Gemini/Redis/DB quotas don't comfortably support large batches
     # in one request — keep this low by default, raise it once on a paid tier.
     MAX_BULK_FILES = int(os.environ.get("MAX_BULK_FILES", "10"))
@@ -39,3 +44,19 @@ class Config:
     # (daily-scale quota) rather than a short transient rate limit — see
     # app/gemini_client.py's retry-delay classification.
     QUOTA_RETRY_DELAY_THRESHOLD_SECONDS = int(os.environ.get("QUOTA_RETRY_DELAY_THRESHOLD_SECONDS", "120"))
+
+    # Jobs (and their uploaded/example images) older than this are deleted by
+    # worker.py's cron cycle — bounds how long a leaked job_id/owner_token
+    # stays useful and keeps DB/storage usage from growing unbounded.
+    JOB_RETENTION_DAYS = int(os.environ.get("JOB_RETENTION_DAYS", "30"))
+
+    # Per-IP request budget for the extraction endpoints — see app/api.py.
+    RATE_LIMIT_EXTRACT = os.environ.get("RATE_LIMIT_EXTRACT", "20 per hour")
+
+    # Disables the in-request background drain thread (app/background.py).
+    # Integration tests call process_job directly against a mocked Gemini
+    # client for deterministic assertions — the fast-path thread would
+    # otherwise race those calls, dequeuing and processing the same job with
+    # the real (unmocked) Gemini client from a background thread the test
+    # doesn't control. Never set true in production.
+    DISABLE_BACKGROUND_DRAIN = os.environ.get("DISABLE_BACKGROUND_DRAIN", "") == "1"

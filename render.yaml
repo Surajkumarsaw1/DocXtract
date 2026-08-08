@@ -7,6 +7,12 @@ services:
     region: singapore
     branch: main
     buildCommand: pip install -r requirements.txt
+    # Pre-deploy commands only run on paid web services — on the current
+    # free plan, Render silently ignores this field and migrations must be
+    # run manually (see README's "Database migrations" section) until the
+    # plan is upgraded. Left in place so it activates automatically the
+    # moment the plan changes, with nothing else to remember to wire up.
+    preDeployCommand: alembic upgrade head
     startCommand: gunicorn -k gthread --threads 4 --timeout 120 wsgi:app
     envVars:
       - key: GEMINI_API_KEY
@@ -31,3 +37,9 @@ services:
         value: "3"
       - key: MAX_BULK_FILES
         value: "10"
+      - key: JOB_RETENTION_DAYS
+        value: "30"
+      - key: RATE_LIMIT_EXTRACT
+        value: "20 per hour"
+      - key: MAX_EXAMPLE_OUTPUT_CHARS
+        value: "2000"

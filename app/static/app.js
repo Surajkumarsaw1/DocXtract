@@ -33,6 +33,22 @@ const MAX_UPLOAD_MB = Number(form.dataset.maxUploadMb) || Infinity;
 // dropzone's clear cycle (they persist for as long as the results view is shown).
 let bulkRowObjectUrls = [];
 
+// Owner token for the job(s) currently being tracked (single job, or a whole
+// bulk batch — bulk uploads share one token per submission). Required on
+// every status/CSV request for a job; see app/api.py's _load_owned_job.
+let currentOwnerToken = null;
+
+function authedFetch(url) {
+  const headers = currentOwnerToken ? { "X-Owner-Token": currentOwnerToken } : {};
+  return fetch(url, { headers });
+}
+
+function withOwnerToken(url) {
+  if (!currentOwnerToken) return url;
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}owner_token=${encodeURIComponent(currentOwnerToken)}`;
+}
+
 const STATUS_META = {
   queued: { label: "Queued" },
   processing: { label: "Processing" },
@@ -241,6 +257,7 @@ form.addEventListener("submit", async (event) => {
     return;
   }
   hideUploadProgress();
+  currentOwnerToken = data.owner_token || null;
 
   if (bulkToggle.checked) {
     startBulkPoll(data.job_ids, files);
@@ -352,14 +369,14 @@ async function startPoll(jobId) {
   const startedAt = Date.now();
 
   async function tick() {
-    const response = await fetch(`/api/v1/extract/${jobId}`);
+    const response = await authedFetch(`/api/v1/extract/${jobId}`);
     const data = await response.json();
     const elapsed = Date.now() - startedAt;
 
     if (data.status === "done") {
       setJobStatus("done", `Done (model: ${data.model_used})`);
       renderResult(data.result, data.field_order);
-      showDownloadButton(`/api/v1/extract/${jobId}/csv`);
+      showDownloadButton(withOwnerToken(`/api/v1/extract/${jobId}/csv`));
       return;
     }
 
@@ -433,7 +450,7 @@ function startBulkPoll(jobIds, files) {
     let failedCount = 0;
 
     for (const jobId of Array.from(pending)) {
-      const response = await fetch(`/api/v1/extract/${jobId}`);
+      const response = await authedFetch(`/api/v1/extract/${jobId}`);
       const data = await response.json();
       const { icon, text } = rowElements.get(jobId);
       const elapsed = Date.now() - startedAt.get(jobId);
@@ -483,7 +500,7 @@ function startBulkPoll(jobIds, files) {
       if (doneCount > 0) {
         renderBulkResults(rowsByJobId, bulkFieldOrder);
         showDownloadButton(
-          `/api/v1/extract/csv?job_ids=${jobIds.join(",")}`,
+          withOwnerToken(`/api/v1/extract/csv?job_ids=${jobIds.join(",")}`),
           `Download CSV (all ${doneCount} files)`
         );
       }

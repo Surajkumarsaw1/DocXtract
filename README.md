@@ -1,7 +1,7 @@
 # Document Extraction Pipeline
 
 Image → Gemini → structured JSON, for invoices and order slips. See
-[document-extraction-pipeline-srs.md](document-extraction-pipeline-srs.md) for the full design.
+[docs/planning/document-extraction-pipeline-srs.md](docs/planning/document-extraction-pipeline-srs.md) for the full design.
 
 Stack: Flask API + Flask/RQ worker, Postgres (Supabase), Redis (Upstash),
 object storage (Supabase Storage, S3-compatible — see note below), Gemini
@@ -48,7 +48,8 @@ python -m venv .venv
 .venv/Scripts/activate       # or source .venv/bin/activate on macOS/Linux
 pip install -r requirements.txt
 cp .env.example .env         # fill in the values from step 1
-python init_db.py            # creates tables via SQLAlchemy ORM, seeds default model config
+alembic upgrade head         # creates/updates tables — see "Database migrations" below
+python init_db.py            # seeds the default model config
 python wsgi.py                # runs the API + frontend on :5000
 ```
 
@@ -57,6 +58,36 @@ In a second terminal, to process jobs locally without waiting for the cron:
 ```
 python worker.py             # burst mode: drains queue once, exits
 ```
+
+### Database migrations
+
+Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/)
+(`alembic/versions/`), not `Base.metadata.create_all()` — `create_all` only
+creates tables that don't exist yet and never alters existing ones, which
+isn't safe once a table has real data in it (this bit us once: the
+`owner_token` column needed adding to an already-deployed `jobs` table).
+
+```
+alembic upgrade head              # apply all pending migrations
+alembic revision --autogenerate -m "describe the change"   # after editing app/db.py
+alembic downgrade -1              # roll back one migration
+```
+
+After editing a model in `app/db.py`, always generate the migration with
+`--autogenerate` and **read the generated file** before committing — it
+gets column adds/drops/renames right most of the time, but a `NOT NULL`
+column added to a table that may already have rows needs a
+`server_default` backfill value (see
+`alembic/versions/020964ac3151_add_owner_token_to_jobs.py` for a worked
+example), and Alembic can't know that on its own.
+
+**Production**: `render.yaml` sets `preDeployCommand: alembic upgrade head`,
+which runs automatically before each deploy — but pre-deploy commands only
+run on **paid** Render web services; on the current free plan this field is
+silently ignored. Until upgrading, run migrations manually against the
+production database before pushing a schema-changing commit (e.g. from a
+local shell with `DATABASE_URL` pointed at Supabase, or via Render's Shell
+tab once available on a paid plan).
 
 ### Docker (matches Render's runtime — use for anything Linux/gunicorn-specific)
 
@@ -145,7 +176,7 @@ behave differently on Linux than on your host OS.
   model name, token counts, timing, and error type/message; the raw
   extraction result (`result_json`, which contains real document data like
   names and amounts) and the few-shot `example_expected_output` are never
-  logged. See `data-pipeline-checklist.md` section 9 for the gaps (no
+  logged. See `docs/planning/data-pipeline-checklist.md` section 9 for the gaps (no
   automated redaction lint rule, no log aggregation/retention policy).
 - **Minimal cleaning stage** (`app/cleaning.py`): applied in `app/tasks.py`
   right before a result is persisted. Recursively trims/collapses

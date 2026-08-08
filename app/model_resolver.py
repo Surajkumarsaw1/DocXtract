@@ -10,8 +10,24 @@ _CACHE_KEY = "model_config:default"
 _CACHE_TTL_SECONDS = 60
 
 
+class InvalidModelError(Exception):
+    pass
+
+
+def _is_active_model(name: str) -> bool:
+    with SessionLocal() as session:
+        return (
+            session.query(ModelConfig)
+            .filter_by(name=name, is_active=True)
+            .first()
+            is not None
+        )
+
+
 def resolve_model(request_override: str | None) -> str:
     if request_override:
+        if not _is_active_model(request_override):
+            raise InvalidModelError(f"unknown or inactive model_name: {request_override}")
         return request_override
 
     cached = _redis.get(_CACHE_KEY)

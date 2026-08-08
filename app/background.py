@@ -25,6 +25,7 @@ recycles the worker process that spawned it.
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
+from app.config import Config
 from app.logging_config import get_logger, log
 
 logger = get_logger("background")
@@ -33,6 +34,8 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job-fast-path"
 
 
 def trigger_drain() -> None:
+    if Config.DISABLE_BACKGROUND_DRAIN:
+        return
     try:
         _executor.submit(_run)
     except RuntimeError as exc:

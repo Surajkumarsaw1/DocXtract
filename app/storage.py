@@ -26,3 +26,7 @@ def upload_image(file_bytes: bytes, extension: str) -> str:
 def download_image(key: str) -> bytes:
     obj = _client.get_object(Bucket=Config.STORAGE_BUCKET, Key=key)
     return obj["Body"].read()
+
+
+def delete_image(key: str) -> None:
+    _client.delete_object(Bucket=Config.STORAGE_BUCKET, Key=key)

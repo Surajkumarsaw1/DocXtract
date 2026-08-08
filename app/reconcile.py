@@ -27,9 +27,16 @@ def requeue_stale_jobs() -> int:
     acted_on = 0
 
     with SessionLocal() as session:
+        # FOR UPDATE SKIP LOCKED: the in-request fast-path thread and a
+        # concurrent cron/local-worker tick can both call this at once. Without
+        # a row lock, both could read the same stale job before either commits
+        # and both enqueue a duplicate process_job task for it. SKIP LOCKED
+        # (rather than plain FOR UPDATE) means the second caller just skips
+        # rows the first is already handling instead of blocking on them.
         stale_jobs = (
             session.query(Job)
             .filter(Job.status.in_(["queued", "processing"]))
+            .with_for_update(skip_locked=True)
             .all()
         )
 

@@ -17,6 +17,7 @@ from rq import SimpleWorker
 from app.logging_config import configure_logging, get_logger, log
 from app.queue import redis_conn
 from app.reconcile import requeue_stale_jobs
+from app.retention import delete_expired_jobs
 
 if __name__ == "__main__":
     configure_logging()
@@ -29,6 +30,10 @@ if __name__ == "__main__":
     requeued_count = requeue_stale_jobs()
     if requeued_count:
         log(logger, logging.INFO, "worker.reconciled_stale", count=requeued_count)
+
+    deleted_count = delete_expired_jobs()
+    if deleted_count:
+        log(logger, logging.INFO, "worker.retention_deleted", count=deleted_count)
 
     worker = SimpleWorker(["extraction"], connection=redis_conn)
     log(logger, logging.INFO, "worker.burst_start")

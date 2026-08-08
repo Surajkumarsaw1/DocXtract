@@ -31,6 +31,12 @@ class Job(Base):
     __tablename__ = "jobs"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Returned once in the create-job response body; required (header or query
+    # param) on every later read/download of this job. There's no user-account
+    # system, so this is the cheapest thing that stops a bystander who merely
+    # observes a job_id (log, referrer, shared link) from reading someone
+    # else's extracted invoice data — see docs/reviews/security-review.md finding 1.
+    owner_token: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, default=uuid.uuid4)
     status: Mapped[str] = mapped_column(String, nullable=False, default="queued")
     image_key: Mapped[str] = mapped_column(Text, nullable=False)
     model_name: Mapped[str] = mapped_column(Text, nullable=False)

@@ -9,9 +9,27 @@ def _sanitize_cell(value):
     tab/CR) as formulas. Extracted values originate from user-uploaded
     document images, so they're attacker-influenced and must be defused
     before reaching a CSV a human will later open.
+
+    Ordering dependency: app/cleaning.py's clean_result() runs .strip() on
+    every string *before* this ever sees it (tasks.py cleans, then stores,
+    then this runs at export time) — that's required for this startswith
+    check to work, since it exposes a trigger char that leading whitespace
+    would otherwise hide from index 0. If cleaning is ever moved to run
+    after export instead of before, this check must be revisited.
+
+    Handles dict/list defensively even though result_to_rows always
+    flattens nested line_items/rows first (so no known code path reaches
+    here with one currently) — a future schema field that returns an
+    unflattened structure would otherwise bypass sanitization silently.
     """
-    if isinstance(value, str) and value.startswith(_FORMULA_TRIGGER_CHARS):
-        return "'" + value
+    if isinstance(value, str):
+        if value.startswith(_FORMULA_TRIGGER_CHARS):
+            return "'" + value
+        return value
+    if isinstance(value, dict):
+        return {k: _sanitize_cell(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_cell(v) for v in value]
     return value
 
 

@@ -1,8 +1,10 @@
+import io
 import logging
 import re
 import uuid
 
 from flask import Blueprint, Response, jsonify, render_template, request
+from PIL import Image, UnidentifiedImageError
 from rq import Retry
 from werkzeug.datastructures import FileStorage
 
@@ -10,8 +12,9 @@ from app.background import trigger_drain
 from app.config import Config
 from app.csv_export import result_to_rows, rows_to_csv
 from app.db import ExtractionResult, Job, ModelConfig, SessionLocal
+from app.limiter import limiter
 from app.logging_config import get_logger, log
-from app.model_resolver import resolve_model
+from app.model_resolver import InvalidModelError, resolve_model
 from app.queue import job_queue
 from app.reconcile import requeue_stale_jobs
 from app.schemas import CUSTOM_SCHEMA_NAME, InvoiceExtraction, get_field_order
@@ -46,6 +49,11 @@ def _upload_and_validate(file: FileStorage, label: str = "file") -> str:
     if len(file_bytes) > Config.MAX_UPLOAD_MB * 1024 * 1024:
         raise UploadError(f"{label} exceeds {Config.MAX_UPLOAD_MB}MB limit")
 
+    try:
+        Image.open(io.BytesIO(file_bytes)).verify()
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise UploadError(f"{label} is not a valid image") from exc
+
     extension = file.filename.rsplit(".", 1)[1].lower()
     return upload_image(file_bytes, extension)
 
@@ -63,19 +71,25 @@ def _upload_shared_example() -> str | None:
     return None
 
 
-def _create_job(session, file: FileStorage, example_image_key: str | None) -> Job:
+def _create_job(session, file: FileStorage, example_image_key: str | None, owner_token: uuid.UUID) -> Job:
     image_key = _upload_and_validate(file)
 
     model_override = request.form.get("model_name")
-    model_name = resolve_model(model_override)
+    try:
+        model_name = resolve_model(model_override)
+    except InvalidModelError as exc:
+        raise UploadError(str(exc)) from exc
 
     fields_raw = request.form.get("fields", "").strip()
     custom_fields = _parse_fields(fields_raw) if fields_raw else None
     schema_name = CUSTOM_SCHEMA_NAME if custom_fields else request.form.get("schema_name", "default_invoice_v1")
 
     example_expected_output = request.form.get("example_expected_output", "").strip() or None
+    if example_expected_output and len(example_expected_output) > Config.MAX_EXAMPLE_OUTPUT_CHARS:
+        raise UploadError(f"example_expected_output exceeds {Config.MAX_EXAMPLE_OUTPUT_CHARS} characters")
 
     job = Job(
+        owner_token=owner_token,
         image_key=image_key,
         model_name=model_name,
         schema_name=schema_name,
@@ -118,14 +132,16 @@ def index():
 
 
 @api.post("/api/v1/extract")
+@limiter.limit(Config.RATE_LIMIT_EXTRACT)
 def create_extraction():
     if "file" not in request.files:
         return jsonify({"error": "missing file"}), 400
 
+    owner_token = uuid.uuid4()
     try:
         example_image_key = _upload_shared_example()
         with SessionLocal() as session:
-            job = _create_job(session, request.files["file"], example_image_key)
+            job = _create_job(session, request.files["file"], example_image_key, owner_token)
             session.commit()
             job_id = job.id
     except UploadError as exc:
@@ -135,10 +151,11 @@ def create_extraction():
     _enqueue(job_id)
     log(logger, logging.INFO, "extract.enqueued", job_id=str(job_id))
     _reconcile_then_drain()
-    return jsonify({"job_id": str(job_id), "status": "queued"}), 202
+    return jsonify({"job_id": str(job_id), "owner_token": str(owner_token), "status": "queued"}), 202
 
 
 @api.post("/api/v1/extract/bulk")
+@limiter.limit(Config.RATE_LIMIT_EXTRACT)
 def create_bulk_extraction():
     files = request.files.getlist("files")
     if not files:
@@ -146,10 +163,11 @@ def create_bulk_extraction():
     if len(files) > Config.MAX_BULK_FILES:
         return jsonify({"error": f"bulk upload limited to {Config.MAX_BULK_FILES} files"}), 400
 
+    owner_token = uuid.uuid4()
     try:
         example_image_key = _upload_shared_example()
         with SessionLocal() as session:
-            jobs = [_create_job(session, f, example_image_key) for f in files]
+            jobs = [_create_job(session, f, example_image_key, owner_token) for f in files]
             session.commit()
             job_ids = [job.id for job in jobs]
     except UploadError as exc:
@@ -161,7 +179,36 @@ def create_bulk_extraction():
 
     log(logger, logging.INFO, "extract.bulk_enqueued", job_count=len(job_ids))
     _reconcile_then_drain()
-    return jsonify({"job_ids": [str(jid) for jid in job_ids], "status": "queued"}), 202
+    return jsonify(
+        {"job_ids": [str(jid) for jid in job_ids], "owner_token": str(owner_token), "status": "queued"}
+    ), 202
+
+
+def _owner_token_from_request() -> uuid.UUID | None:
+    raw = request.headers.get("X-Owner-Token") or request.args.get("owner_token")
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        return None
+
+
+def _load_owned_job(session, job_uuid: uuid.UUID) -> tuple[Job | None, tuple | None]:
+    """Looks up a job and checks the caller-supplied owner token against it.
+    Returns (job, None) on success or (None, (response, status)) to return
+    directly. A missing/wrong token gets the same 404 as a nonexistent job so
+    guessing job_ids can't be used to distinguish "exists" from "not mine".
+    """
+    job = session.get(Job, job_uuid)
+    if job is None:
+        return None, (jsonify({"error": "job not found"}), 404)
+
+    token = _owner_token_from_request()
+    if token is None or token != job.owner_token:
+        return None, (jsonify({"error": "job not found"}), 404)
+
+    return job, None
 
 
 @api.get("/api/v1/extract/<job_id>")
@@ -172,9 +219,9 @@ def get_extraction(job_id: str):
         return jsonify({"error": "invalid job_id"}), 400
 
     with SessionLocal() as session:
-        job = session.get(Job, job_uuid)
-        if job is None:
-            return jsonify({"error": "job not found"}), 404
+        job, error = _load_owned_job(session, job_uuid)
+        if error:
+            return error
 
         response = {"status": job.status}
         if job.status == "failed":
@@ -218,9 +265,9 @@ def get_extraction_csv(job_id: str):
         return jsonify({"error": "invalid job_id"}), 400
 
     with SessionLocal() as session:
-        job = session.get(Job, job_uuid)
-        if job is None:
-            return jsonify({"error": "job not found"}), 404
+        job, error = _load_owned_job(session, job_uuid)
+        if error:
+            return error
         if job.status != "done":
             return jsonify({"error": f"job is not done (status: {job.status})"}), 409
 
@@ -251,12 +298,16 @@ def get_bulk_extraction_csv():
     except ValueError:
         return jsonify({"error": "invalid job_id in job_ids"}), 400
 
+    token = _owner_token_from_request()
+    if token is None:
+        return jsonify({"error": "job not found"}), 404
+
     all_rows: list[dict] = []
     field_order: list[str] = []
     with SessionLocal() as session:
         for job_uuid in job_uuids:
             job = session.get(Job, job_uuid)
-            if job is None or job.status != "done":
+            if job is None or job.owner_token != token or job.status != "done":
                 continue
             result = _latest_result(session, job.id)
             if result is None:
