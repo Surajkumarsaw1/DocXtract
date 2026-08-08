@@ -358,7 +358,7 @@ async function startPoll(jobId) {
 
     if (data.status === "done") {
       setJobStatus("done", `Done (model: ${data.model_used})`);
-      renderResult(data.result);
+      renderResult(data.result, data.field_order);
       showDownloadButton(`/api/v1/extract/${jobId}/csv`);
       return;
     }
@@ -386,6 +386,7 @@ function startBulkPoll(jobIds, files) {
   const rowsByJobId = new Map();
   const rowElements = new Map();
   const startedAt = new Map(jobIds.map((id) => [id, Date.now()]));
+  let bulkFieldOrder = null;
 
   jobIds.forEach((jobId, i) => {
     const file = files[i];
@@ -442,6 +443,13 @@ function startBulkPoll(jobIds, files) {
         text.className = "status-text is-done";
         text.textContent = "Done";
         rowsByJobId.set(jobId, data.result);
+        if (!bulkFieldOrder && data.field_order) {
+          // Bulk uploads share one fields/example submission across the
+          // whole batch (see app/api.py's _upload_shared_example), so every
+          // job in this batch has the same field_order — the first
+          // completed job's order applies to all of them.
+          bulkFieldOrder = data.field_order;
+        }
         pending.delete(jobId);
       } else if (data.status === "failed") {
         icon.className = "status-icon is-failed";
@@ -473,7 +481,7 @@ function startBulkPoll(jobIds, files) {
         `Done: ${doneCount}/${jobIds.length} succeeded`
       );
       if (doneCount > 0) {
-        renderBulkResults(rowsByJobId);
+        renderBulkResults(rowsByJobId, bulkFieldOrder);
         showDownloadButton(
           `/api/v1/extract/csv?job_ids=${jobIds.join(",")}`,
           `Download CSV (all ${doneCount} files)`
@@ -497,17 +505,17 @@ function showDownloadButton(url, label = "Download CSV") {
   };
 }
 
-function renderResult(result) {
+function renderResult(result, fieldOrder) {
   resultContainer.hidden = false;
 
   if (Array.isArray(result.rows)) {
-    renderRowsTable(result.rows);
+    renderRowsTable(result.rows, fieldOrder);
   } else {
-    renderKeyValueTable(result);
+    renderKeyValueTable(result, fieldOrder);
   }
 }
 
-function renderBulkResults(rowsByJobId) {
+function renderBulkResults(rowsByJobId, fieldOrder) {
   resultContainer.hidden = false;
 
   const allRows = [];
@@ -517,7 +525,9 @@ function renderBulkResults(rowsByJobId) {
       allRows.push({ job_id: jobId, ...row });
     }
   }
-  renderRowsTable(allRows);
+  // job_id is prepended per-row above and isn't part of any schema's
+  // field_order, so it needs to lead the column list explicitly.
+  renderRowsTable(allRows, fieldOrder ? ["job_id", ...fieldOrder] : null);
 }
 
 function flattenKeyValueResult(result) {
@@ -528,7 +538,7 @@ function flattenKeyValueResult(result) {
   return [header];
 }
 
-function renderRowsTable(rows) {
+function renderRowsTable(rows, fieldOrder) {
   if (rows.length === 0) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
@@ -538,8 +548,20 @@ function renderRowsTable(rows) {
     return;
   }
 
-  const columns = [];
+  // Column order follows the backend's field_order (the user's requested
+  // order, or the fixed schema's declared order) when available — the raw
+  // result's own key order isn't reliable, since Gemini's response_schema
+  // constrains field names, not JSON emission order. Falls back to
+  // discovery order (first-seen key across rows) only if field_order is
+  // missing, e.g. a stale cached response from before this was added.
   const seen = new Set();
+  const columns = [];
+  for (const col of fieldOrder || []) {
+    if (!seen.has(col)) {
+      seen.add(col);
+      columns.push(col);
+    }
+  }
   for (const row of rows) {
     for (const key of Object.keys(row)) {
       if (!seen.has(key)) {
@@ -569,8 +591,16 @@ function renderRowsTable(rows) {
   }
 }
 
-function renderKeyValueTable(result) {
-  for (const [key, value] of Object.entries(result)) {
+function renderKeyValueTable(result, fieldOrder) {
+  // field_order excludes line_items deliberately (it's nested/tabular, not
+  // a flat field) — append it at the end if the result has it, so it's
+  // still shown, just last rather than wherever Object.keys() happened to
+  // put it.
+  const keys = fieldOrder && fieldOrder.length ? fieldOrder.filter((k) => k in result) : Object.keys(result);
+  const ordered = "line_items" in result && !keys.includes("line_items") ? [...keys, "line_items"] : keys;
+
+  for (const key of ordered) {
+    const value = result[key];
     const row = document.createElement("tr");
     const keyCell = document.createElement("td");
     const valueCell = document.createElement("td");

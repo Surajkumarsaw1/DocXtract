@@ -14,7 +14,7 @@ from app.logging_config import get_logger, log
 from app.model_resolver import resolve_model
 from app.queue import job_queue
 from app.reconcile import requeue_stale_jobs
-from app.schemas import CUSTOM_SCHEMA_NAME, InvoiceExtraction
+from app.schemas import CUSTOM_SCHEMA_NAME, InvoiceExtraction, get_field_order
 from app.storage import upload_image
 
 api = Blueprint("api", __name__)
@@ -190,6 +190,13 @@ def get_extraction(job_id: str):
             if result:
                 response["result"] = result.result_json
                 response["model_used"] = result.model_used
+                # Gemini's response_schema constrains field *names*, not JSON
+                # emission order, so the raw result's key order is not
+                # reliable (observed: inconsistent column order for custom
+                # fields). field_order is the user's actual requested order
+                # (or the fixed schema's declared order) — the frontend
+                # should use this to order table columns, not Object.keys().
+                response["field_order"] = get_field_order(job.schema_name, job.custom_fields)
 
         return jsonify(response)
 
@@ -221,7 +228,8 @@ def get_extraction_csv(job_id: str):
         if result is None:
             return jsonify({"error": "no result available"}), 404
 
-        rows = result_to_rows(result.result_json)
+        field_order = get_field_order(job.schema_name, job.custom_fields)
+        rows = result_to_rows(result.result_json, field_order)
 
     csv_text = rows_to_csv(rows)
     return Response(
@@ -244,6 +252,7 @@ def get_bulk_extraction_csv():
         return jsonify({"error": "invalid job_id in job_ids"}), 400
 
     all_rows: list[dict] = []
+    field_order: list[str] = []
     with SessionLocal() as session:
         for job_uuid in job_uuids:
             job = session.get(Job, job_uuid)
@@ -252,7 +261,14 @@ def get_bulk_extraction_csv():
             result = _latest_result(session, job.id)
             if result is None:
                 continue
-            for row in result_to_rows(result.result_json):
+            if not field_order:
+                # Bulk uploads share one fields/example_image submission
+                # across the whole batch (see _upload_shared_example), so
+                # every job in a given bulk request has the same
+                # schema_name/custom_fields — the first completed job's
+                # order is the batch's order.
+                field_order = get_field_order(job.schema_name, job.custom_fields)
+            for row in result_to_rows(result.result_json, field_order):
                 all_rows.append({"source_file": job.image_key, **row})
 
     if not all_rows:

@@ -42,6 +42,40 @@ def get_schema(schema_name: str, custom_fields: list[str] | None = None) -> type
         raise ValueError(f"Unknown schema_name: {schema_name}")
 
 
+def get_field_order(schema_name: str, custom_fields: list[str] | None = None) -> list[str]:
+    """Returns the canonical column order for a job's result, independent of
+    whatever key order Gemini's JSON output happens to arrive in — the
+    response_schema constrains field *names*, not emission order, so relying
+    on Object.keys()/dict iteration order on the raw result is unreliable
+    (observed in practice: inconsistent column order for custom-field jobs).
+    """
+    if schema_name == CUSTOM_SCHEMA_NAME:
+        if not custom_fields:
+            return []
+        return _custom_field_keys(custom_fields)
+
+    schema = SCHEMAS.get(schema_name)
+    if schema is None:
+        return []
+    return [name for name in schema.model_fields if name != "line_items"]
+
+
+def _custom_field_keys(field_labels: list[str]) -> list[str]:
+    """Same sanitize-and-dedupe logic as build_custom_table_schema, factored
+    out so the field order can be derived without re-building the Pydantic
+    model or reaching into its internals.
+    """
+    seen: dict[str, str] = {}
+    for label in field_labels:
+        key = _to_field_name(label)
+        base_key, i = key, 2
+        while key in seen:
+            key = f"{base_key}_{i}"
+            i += 1
+        seen[key] = label
+    return list(seen.keys())
+
+
 def _to_field_name(label: str) -> str:
     name = re.sub(r"[^0-9a-zA-Z]+", "_", label.strip()).strip("_").lower()
     return name or "field"
@@ -53,16 +87,8 @@ def build_custom_table_schema(field_labels: list[str]) -> type[BaseModel]:
     list of these rows — matches the shape of a document like a ledger or
     freight bill where each row is one entry under the given column headers.
     """
-    seen: dict[str, str] = {}
-    for label in field_labels:
-        key = _to_field_name(label)
-        base_key, i = key, 2
-        while key in seen:
-            key = f"{base_key}_{i}"
-            i += 1
-        seen[key] = label
-
-    row_fields: dict[str, Any] = {key: (str | None, None) for key in seen}
+    keys = _custom_field_keys(field_labels)
+    row_fields: dict[str, Any] = {key: (str | None, None) for key in keys}
     RowModel = create_model("CustomRow", **row_fields)
 
     table_fields: dict[str, Any] = {"rows": (list[RowModel], [])}

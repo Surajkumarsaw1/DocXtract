@@ -19,17 +19,34 @@ def _sanitize_row(row: dict) -> dict:
     return {k: _sanitize_cell(v) for k, v in row.items()}
 
 
-def result_to_rows(result: dict) -> list[dict]:
+def result_to_rows(result: dict, field_order: list[str] | None = None) -> list[dict]:
     """Flattens one extraction result into a list of flat dict rows, so both
     result shapes (the fixed invoice schema and the dynamic custom-fields
     table) end up as the same kind of tabular data for CSV export.
+
+    field_order (from app.schemas.get_field_order) reorders each row's keys
+    to match the user's requested field order / the fixed schema's declared
+    order — the raw result's own key order isn't reliable, since Gemini's
+    response_schema constrains field names, not JSON emission order
+    (observed: inconsistent column order for custom-field jobs). Any key not
+    in field_order is appended at the end rather than dropped.
     """
     if isinstance(result.get("rows"), list):
-        return [dict(row) for row in result["rows"]] or [{}]
+        rows = [dict(row) for row in result["rows"]] or [{}]
+    else:
+        line_items = result.get("line_items") or [{}]
+        header = {k: v for k, v in result.items() if k != "line_items"}
+        rows = [{**header, **item} for item in line_items]
 
-    line_items = result.get("line_items") or [{}]
-    header = {k: v for k, v in result.items() if k != "line_items"}
-    return [{**header, **item} for item in line_items]
+    if field_order:
+        rows = [_reorder_row(row, field_order) for row in rows]
+    return rows
+
+
+def _reorder_row(row: dict, field_order: list[str]) -> dict:
+    ordered = {key: row[key] for key in field_order if key in row}
+    remaining = {key: value for key, value in row.items() if key not in ordered}
+    return {**ordered, **remaining}
 
 
 def rows_to_csv(rows: list[dict]) -> str:
