@@ -40,7 +40,9 @@ reconciliation" below for the full picture.
    string (not the REST URL).
 3. **Google AI Studio** — [aistudio.google.com/apikey](https://aistudio.google.com/apikey) → create API key. No card required.
 4. **Vercel** — create a project from this repo and set its Root Directory
-   to `gemini_relay`. The relay function is pinned to Mumbai, India
+   to `gemini_relay`. Its `pyproject.toml` declares the
+   `api.generate:handler` entrypoint required by Vercel's Python builder.
+   The relay function is pinned to Mumbai, India
    (`bom1`). Add `GEMINI_API_KEY`, `RELAY_SHARED_SECRET` (a
    random secret shared only with the main backend), and
    `RELAY_ALLOWED_IMAGE_HOST` (the hostname from `STORAGE_ENDPOINT`, e.g.
