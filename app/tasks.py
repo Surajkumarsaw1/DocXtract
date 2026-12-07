@@ -63,7 +63,7 @@ def process_job(job_id: str) -> None:
                 ExtractionResult(
                     job_id=job.id,
                     result_json=cleaned_data,
-                    model_used=job.model_name,
+                    model_used=result.model_used,
                     input_tokens=result.input_tokens,
                     output_tokens=result.output_tokens,
                 )
@@ -76,6 +76,7 @@ def process_job(job_id: str) -> None:
                 logging.INFO,
                 "job.done",
                 job_id=str(job.id),
+                model=result.model_used,
                 duration_ms=round((time.monotonic() - started) * 1000),
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,

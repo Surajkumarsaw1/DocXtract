@@ -154,3 +154,103 @@ def test_short_rate_limit_remains_an_rq_retryable_error(monkeypatch):
         extract("https://storage.example/image", "image/png", "gemini-test", InvoiceExtraction)
 
     assert exc_info.value.code == 429
+
+
+def _relay_error(code, message="busy"):
+    return HTTPError(
+        "https://relay.example/api/generate",
+        code,
+        "error",
+        Message(),
+        io.BytesIO(json.dumps({"error": {"code": code, "message": message}}).encode()),
+    )
+
+
+def _ok_response():
+    body = {
+        "data": {"vendor_name": "Acme"},
+        "input_tokens": 10,
+        "output_tokens": 5,
+    }
+    return _Response(json.dumps(body).encode())
+
+
+def _fake_relay(monkeypatch, outcomes):
+    """outcomes: model -> HTTP status code to fail with, or None to succeed."""
+    from app import gemini_client
+
+    tried = []
+
+    def fake_urlopen(request, timeout):
+        model = json.loads(request.data)["model"]
+        tried.append(model)
+        code = outcomes[model]
+        if code is not None:
+            raise _relay_error(code)
+        return _ok_response()
+
+    monkeypatch.setattr(gemini_client, "urlopen", fake_urlopen)
+    return tried
+
+
+def test_extract_falls_back_to_next_model_on_503(monkeypatch):
+    from app.config import Config
+
+    _configure_relay(monkeypatch)
+    monkeypatch.setattr(Config, "GEMINI_FALLBACK_MODELS", ["fallback-model"])
+    tried = _fake_relay(monkeypatch, {"primary-model": 503, "fallback-model": None})
+
+    result = extract("https://img", "image/jpeg", "primary-model", InvoiceExtraction)
+
+    assert tried == ["primary-model", "fallback-model"]
+    assert result.model_used == "fallback-model"
+
+
+def test_extract_raises_last_503_when_every_model_is_busy(monkeypatch):
+    from app.config import Config
+
+    _configure_relay(monkeypatch)
+    monkeypatch.setattr(Config, "GEMINI_FALLBACK_MODELS", ["fallback-model"])
+    tried = _fake_relay(monkeypatch, {"primary-model": 503, "fallback-model": 503})
+
+    with pytest.raises(GeminiRelayError) as exc_info:
+        extract("https://img", "image/jpeg", "primary-model", InvoiceExtraction)
+
+    assert exc_info.value.code == 503
+    assert tried == ["primary-model", "fallback-model"]
+
+
+@pytest.mark.parametrize("code", [400, 500, 504])
+def test_extract_does_not_fall_back_on_other_errors(monkeypatch, code):
+    from app.config import Config
+
+    _configure_relay(monkeypatch)
+    monkeypatch.setattr(Config, "GEMINI_FALLBACK_MODELS", ["fallback-model"])
+    tried = _fake_relay(monkeypatch, {"primary-model": code, "fallback-model": None})
+
+    with pytest.raises(GeminiRelayError):
+        extract("https://img", "image/jpeg", "primary-model", InvoiceExtraction)
+
+    assert tried == ["primary-model"]
+
+
+def test_extract_skips_fallback_equal_to_primary(monkeypatch):
+    from app.config import Config
+
+    _configure_relay(monkeypatch)
+    monkeypatch.setattr(Config, "GEMINI_FALLBACK_MODELS", ["primary-model"])
+    tried = _fake_relay(monkeypatch, {"primary-model": 503})
+
+    with pytest.raises(GeminiRelayError):
+        extract("https://img", "image/jpeg", "primary-model", InvoiceExtraction)
+
+    assert tried == ["primary-model"]
+
+
+def test_extract_reports_primary_model_when_it_succeeds(monkeypatch):
+    _configure_relay(monkeypatch)
+    _fake_relay(monkeypatch, {"primary-model": None})
+
+    result = extract("https://img", "image/jpeg", "primary-model", InvoiceExtraction)
+
+    assert result.model_used == "primary-model"

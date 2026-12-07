@@ -23,6 +23,8 @@ recycles the worker process that spawned it.
 """
 
 import logging
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from app.config import Config
@@ -31,6 +33,20 @@ from app.logging_config import get_logger, log
 logger = get_logger("background")
 
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job-fast-path")
+
+# Keep waiting for a scheduled retry only if it is due within this long.
+# RQ backoffs here are at most 60 s (Retry(interval=[10, 30, 60])), so every
+# retry of an active job qualifies; a retry parked further out is left to the
+# cron worker / reconcile.py. No overall time cap: a slow attempt (the relay
+# timeout is 165 s) would exhaust one and strand the job again. The loop
+# still ends, because every job has a finite number of retries.
+RETRY_WAIT_LIMIT_SECONDS = 120
+# Poll interval while waiting: short enough that a retry starts within a few
+# seconds of becoming due, long enough to keep Redis traffic negligible.
+RETRY_POLL_SECONDS = 3
+# Only one drain thread waits for retries; the other pool thread stays free
+# to serve new submissions immediately.
+_retry_waiter = threading.Lock()
 
 
 def trigger_drain() -> None:
@@ -51,7 +67,7 @@ def _run() -> None:
     from rq import SimpleWorker
     from rq.timeouts import TimerDeathPenalty
 
-    from app.queue import redis_conn
+    from app.queue import enqueue_due_retries, redis_conn, seconds_until_next_retry
 
     try:
         # death_penalty_class=TimerDeathPenalty is required, not optional:
@@ -79,15 +95,39 @@ def _run() -> None:
         # replicate work()'s burst-mode behavior (see rq's Worker.work source)
         # without touching signal handling at all.
         worker.bootstrap()
-        while True:
-            result = worker.dequeue_job_and_maintain_ttl(None, None)
-            if result is None:
-                break
-            job, queue = result
-            worker.execute_job(job, queue)
-            worker.heartbeat()
+        _drain(worker)
+
+        # A job that raised is now parked as a scheduled retry, which nothing
+        # local would ever re-enqueue (see enqueue_due_retries). Stay around
+        # until those retries are due and run them, so a failure surfaces to
+        # the user within minutes instead of hanging as "queued".
+        if _retry_waiter.acquire(blocking=False):
+            try:
+                while True:
+                    wait = seconds_until_next_retry()
+                    if wait is None or wait > RETRY_WAIT_LIMIT_SECONDS:
+                        break
+                    time.sleep(min(wait, RETRY_POLL_SECONDS))
+                    if enqueue_due_retries():
+                        _drain(worker)
+            finally:
+                _retry_waiter.release()
     except Exception as exc:
         # Individual job failures are already handled/logged inside
         # process_job itself; this only catches something going wrong in the
         # worker/dequeue machinery itself.
         log(logger, logging.ERROR, "background.drain_failed", error_type=type(exc).__name__)
+
+
+def _drain(worker) -> None:
+    """Burst-mode loop: run everything currently queued, then return."""
+    from app.queue import enqueue_due_retries
+
+    while True:
+        enqueue_due_retries()
+        result = worker.dequeue_job_and_maintain_ttl(None, None)
+        if result is None:
+            return
+        job, queue = result
+        worker.execute_job(job, queue)
+        worker.heartbeat()

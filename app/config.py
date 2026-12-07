@@ -7,6 +7,14 @@ load_dotenv()
 
 class Config:
     DEFAULT_GEMINI_MODEL = os.environ.get("DEFAULT_GEMINI_MODEL", "gemini-3.5-flash-lite")
+    # Tried in order when the job's model answers 503 UNAVAILABLE (overloaded).
+    # Default: the other stable Flash-Lite model (same price tier), then a
+    # stable Flash model (pricier, used only while the cheaper ones are busy).
+    # 503s are per model and change minute to minute, so one fallback isn't
+    # enough. Comma-separated; set to empty to disable fallback.
+    GEMINI_FALLBACK_MODELS = [
+        m.strip() for m in os.environ.get("GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite,gemini-3.6-flash").split(",") if m.strip()
+    ]
     GEMINI_RELAY_URL = os.environ.get("GEMINI_RELAY_URL", "").rstrip("/")
     GEMINI_RELAY_TOKEN = os.environ.get("GEMINI_RELAY_TOKEN", "")
     GEMINI_RELAY_TIMEOUT_SECONDS = int(os.environ.get("GEMINI_RELAY_TIMEOUT_SECONDS", "165"))
