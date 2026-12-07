@@ -2,6 +2,7 @@ import io
 import logging
 import re
 import uuid
+from pathlib import Path
 
 from flask import Blueprint, Response, jsonify, render_template, request
 from PIL import Image, UnidentifiedImageError
@@ -129,7 +130,15 @@ def index():
         max_upload_mb=Config.MAX_UPLOAD_MB,
         default_fields=list(InvoiceExtraction.model_fields.keys()),
         retention_days=Config.JOB_RETENTION_DAYS,
+        asset_version=_asset_version(),
     )
+
+
+def _asset_version() -> int:
+    """Newest mtime of app.js/style.css, appended as ?v= to their URLs so
+    browsers fetch the new file after a deploy instead of a cached one."""
+    static = Path(api.root_path) / "static"
+    return max(int((static / name).stat().st_mtime) for name in ("app.js", "style.css"))
 
 
 @api.post("/api/v1/extract")
@@ -245,6 +254,9 @@ def get_extraction(job_id: str):
                 # (or the fixed schema's declared order) — the frontend
                 # should use this to order table columns, not Object.keys().
                 response["field_order"] = get_field_order(job.schema_name, job.custom_fields)
+                # The exact rows the CSV download will contain, so the page
+                # shows what the user is about to download.
+                response["rows"] = result_to_rows(result.result_json, response["field_order"])
 
         return jsonify(response)
 

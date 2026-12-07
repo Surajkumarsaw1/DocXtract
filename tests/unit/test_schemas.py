@@ -43,6 +43,11 @@ def test_field_order_default_invoice_excludes_line_items():
     order = get_field_order("default_invoice_v1")
     assert "line_items" not in order
     assert order[0] == "vendor_name"
+    assert order == [
+        "vendor_name", "invoice_number", "invoice_date", "due_date", "currency",
+        "item_description", "item_quantity", "item_unit_price", "item_amount",
+        "bill_subtotal", "bill_tax", "bill_total",
+    ]
 
 
 def test_field_order_custom_matches_sanitized_keys():
