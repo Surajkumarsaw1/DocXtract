@@ -192,7 +192,7 @@ def test_csv_formula_payload_is_sanitized_end_to_end(client, sample_image_bytes,
     from app.gemini_client import ExtractionResponse
     from app.tasks import process_job
 
-    def _malicious_extract(image_bytes, mime_type, model_name, schema, prompt=None, example=None):
+    def _malicious_extract(image_url, mime_type, model_name, schema, prompt=None, example=None):
         return ExtractionResponse(
             data={"vendor_name": "=SUM(1+1)", "line_items": []}, input_tokens=1, output_tokens=1
         )

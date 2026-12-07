@@ -184,7 +184,14 @@ Storing token counts per result now costs nothing and gives you real cost data l
 ## 7. Environment variables (MVP)
 
 ```
+# Vercel Gemini relay only
 GEMINI_API_KEY=
+RELAY_SHARED_SECRET=
+RELAY_ALLOWED_IMAGE_HOST=
+
+# Flask API and worker
+GEMINI_RELAY_URL=
+GEMINI_RELAY_TOKEN=
 DEFAULT_GEMINI_MODEL=gemini-3.5-flash-lite
 DATABASE_URL=postgres://...
 REDIS_URL=redis://...

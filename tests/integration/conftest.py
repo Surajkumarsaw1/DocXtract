@@ -23,7 +23,6 @@ os.environ["STORAGE_SECRET_ACCESS_KEY"] = "test-secret-key"
 os.environ["STORAGE_BUCKET"] = "doc-extraction-uploads"
 os.environ["STORAGE_ENDPOINT"] = "http://localhost:59000"
 os.environ["STORAGE_REGION"] = "auto"
-os.environ["GEMINI_API_KEY"] = "test-gemini-key"
 os.environ["RATE_LIMIT_EXTRACT"] = "1000 per hour"
 # Integration tests drive process_job directly against a mocked Gemini
 # client for deterministic assertions — see app/background.py and
@@ -129,7 +128,7 @@ def mock_extract(monkeypatch):
 
     calls = []
 
-    def _fake_extract(image_bytes, mime_type, model_name, schema, prompt=None, example=None):
+    def _fake_extract(image_url, mime_type, model_name, schema, prompt=None, example=None):
         calls.append(
             {"model_name": model_name, "prompt": prompt, "example": example, "mime_type": mime_type}
         )

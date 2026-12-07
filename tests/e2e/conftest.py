@@ -7,10 +7,9 @@ burst loop), not the Python objects in-process.
 Requires: docker compose -f docker-compose.test.yml up -d --build
 (see run_tests.sh / run_tests.ps1)
 
-Gemini itself is NOT mocked here — process_job will actually call
-gemini_client.extract() with GEMINI_API_KEY=test-gemini-key, which fails
-against the real API. That failure is the expected, asserted-on outcome for
-e2e tests below (job ends up "failed"/retried) rather than "done" — e2e
+The Gemini relay is intentionally NOT configured here — process_job fails
+with a missing relay URL. That failure is the expected, asserted-on outcome
+for e2e tests below (job ends up "failed"/retried) rather than "done" — e2e
 value here is proving the HTTP -> queue -> worker -> DB pipeline actually
 moves a job through its states in a real deployment, not proving Gemini
 extraction accuracy (unit/integration tests already do that with a mock).

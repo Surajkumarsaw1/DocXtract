@@ -4,9 +4,10 @@ Image → Gemini → structured JSON, for invoices and order slips. See
 [docs/planning/document-extraction-pipeline-srs.md](docs/planning/document-extraction-pipeline-srs.md) for the full design.
 
 Stack: Flask API + Flask/RQ worker, Postgres (Supabase), Redis (Upstash),
-object storage (Supabase Storage, S3-compatible — see note below), Gemini
-(Google AI Studio), Polars for tabular/CSV assembly, plain HTML/CSS
-frontend. Everything runs on free tiers.
+object storage (Supabase Storage, S3-compatible — see note below), a
+stateless Python Gemini relay (Vercel), Gemini (Google AI Studio), Polars
+for tabular/CSV assembly, plain HTML/CSS frontend. Everything runs on free
+tiers.
 
 **Object storage note**: the SRS and original plan called for Cloudflare
 R2 (10GB free, zero egress). R2 requires enabling billing on the Cloudflare
@@ -16,8 +17,9 @@ Cloudflare payment-processor issue with RBI-mandated 3D Secure (see
 Using **Supabase Storage** instead for now — same Supabase project, no new
 signup, also S3-compatible so `app/storage.py` needs zero code changes.
 Swapping back to R2 once the payment issue clears is a **config-only
-change**: update the `STORAGE_*` env vars (see `.env.example`, the R2
-block is already there commented out).
+change**: update the `STORAGE_*` env vars and Vercel's
+`RELAY_ALLOWED_IMAGE_HOST` (see `.env.example`, the R2 block is already
+there commented out).
 
 **One deviation from the SRS**: no free host offers an always-on worker
 process, so instead of a long-lived RQ worker blocking on `BRPOP`, the
@@ -37,9 +39,27 @@ reconciliation" below for the full picture.
 2. **Upstash** — new Redis database → copy the `rediss://` TCP connection
    string (not the REST URL).
 3. **Google AI Studio** — [aistudio.google.com/apikey](https://aistudio.google.com/apikey) → create API key. No card required.
-4. *(Later)* **Cloudflare R2** — once billing/payment is sorted, create a
+4. **Vercel** — create a project from this repo and set its Root Directory
+   to `gemini_relay`. The relay function is pinned to Mumbai, India
+   (`bom1`). Add `GEMINI_API_KEY`, `RELAY_SHARED_SECRET` (a
+   random secret shared only with the main backend), and
+   `RELAY_ALLOWED_IMAGE_HOST` (the hostname from `STORAGE_ENDPOINT`, e.g.
+   `<project-ref>.storage.supabase.co`) as environment variables. Deploy;
+   the relay endpoint is `https://<deployment-domain>/api/generate`.
+   Generate the shared secret locally with
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+5. *(Later)* **Cloudflare R2** — once billing/payment is sorted, create a
    bucket + API token and swap the `STORAGE_*` env vars per the commented
    block in `.env.example`.
+
+The Render API and GitHub Actions worker use `GEMINI_RELAY_URL` (the
+deployed `/api/generate` URL) and `GEMINI_RELAY_TOKEN` (the same value as
+Vercel's `RELAY_SHARED_SECRET`). Keep `GEMINI_API_KEY` only in Vercel; it
+does not belong in Render or GitHub Actions. The main backend signs
+short-lived read-only URLs for uploaded images, and the relay fetches those
+images directly before making a single Gemini call. It stores no jobs,
+state, or retry schedule. RQ retries and quota-aware handling remain in the
+main backend.
 
 ## 2. Local setup
 
@@ -122,12 +142,18 @@ behave differently on Linux than on your host OS.
 
 - **API**: push to Render as a free web service (`gunicorn wsgi:app`). It
   sleeps after 15 min idle — acceptable for MVP demo traffic.
+- **Gemini relay**: deploy `gemini_relay/` as a separate Vercel project,
+  using Python 3.12. Add `GEMINI_API_KEY`, `RELAY_SHARED_SECRET`, and
+  `RELAY_ALLOWED_IMAGE_HOST` as Vercel environment variables. Its
+  `api/generate.py` function has a 300-second platform maximum; its Gemini
+  and image-fetch timeouts fit within the main worker's RQ job timeout.
 - **Worker**: no deploy needed beyond the repo itself — GitHub Actions runs
   `worker.py` on schedule. Add the `.env.example` variables as repo
-  **Secrets** (`GEMINI_API_KEY`, `DATABASE_URL`, `REDIS_URL`,
+  **Secrets** (`GEMINI_RELAY_TOKEN`, `DATABASE_URL`, `REDIS_URL`,
   `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`, `STORAGE_ENDPOINT`)
-  and **Variables** (`DEFAULT_GEMINI_MODEL`, `STORAGE_BUCKET`,
-  `STORAGE_REGION`) under repo Settings → Secrets and variables → Actions.
+  and **Variables** (`GEMINI_RELAY_URL`, `DEFAULT_GEMINI_MODEL`,
+  `STORAGE_BUCKET`, `STORAGE_REGION`) under repo Settings → Secrets and
+  variables → Actions.
   Trigger a manual run via the Actions tab (`workflow_dispatch`) to test
   before waiting on the cron.
 
@@ -141,9 +167,11 @@ behave differently on Linux than on your host OS.
   [aistudio.google.com/rate-limit](https://aistudio.google.com/rate-limit)
   rather than trusting any number written down elsewhere.
 - Structured output uses `response_schema` (see `app/schemas.py`,
-  `app/gemini_client.py`) rather than prompting for JSON — this is what
-  gives close-to-guaranteed valid JSON per the SRS.
-- **Verified working end-to-end** (2026-08-07): upload → Supabase Storage
+  `app/gemini_client.py`, and `gemini_relay/api/generate.py`) rather than
+  prompting for JSON — this is what gives close-to-guaranteed valid JSON per
+  the SRS.
+- **Verified working end-to-end before the relay split** (2026-08-07):
+  upload → Supabase Storage
   → Postgres job row → Upstash Redis/RQ → `worker.py` burst run → Gemini
   `gemini-3.5-flash-lite` → result. `gemini-2.5-flash-lite` returned a 404
   ("no longer available to new users") on a fresh API key even though it's
@@ -229,7 +257,6 @@ behave differently on Linux than on your host OS.
   immediately without consuming an `attempts` slot, and the stale-job
   reconciliation sweep picks it up later on a cadence that actually matches
   quota recovery timescales, rather than burning through fast retries
-  against a quota that won't reset for hours. Verified against the
-  installed `google-genai==2.17.0` SDK source directly (its own retry logic
-  is opt-in via `http_options`, not on by default, so this is the only
-  retry layer in play) rather than assumed from docs alone.
+  against a quota that won't reset for hours. The relay returns Google's
+  error body unchanged, so this classification remains in the main backend;
+  the relay makes one SDK call and does not retry.

@@ -6,8 +6,10 @@ load_dotenv()
 
 
 class Config:
-    GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
     DEFAULT_GEMINI_MODEL = os.environ.get("DEFAULT_GEMINI_MODEL", "gemini-3.5-flash-lite")
+    GEMINI_RELAY_URL = os.environ.get("GEMINI_RELAY_URL", "").rstrip("/")
+    GEMINI_RELAY_TOKEN = os.environ.get("GEMINI_RELAY_TOKEN", "")
+    GEMINI_RELAY_TIMEOUT_SECONDS = int(os.environ.get("GEMINI_RELAY_TIMEOUT_SECONDS", "165"))
 
     DATABASE_URL = os.environ["DATABASE_URL"]
     REDIS_URL = os.environ["REDIS_URL"]

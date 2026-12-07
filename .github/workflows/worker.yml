@@ -20,7 +20,8 @@ jobs:
 
       - run: python worker.py
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_RELAY_URL: ${{ vars.GEMINI_RELAY_URL }}
+          GEMINI_RELAY_TOKEN: ${{ secrets.GEMINI_RELAY_TOKEN }}
           DEFAULT_GEMINI_MODEL: ${{ vars.DEFAULT_GEMINI_MODEL }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           REDIS_URL: ${{ secrets.REDIS_URL }}

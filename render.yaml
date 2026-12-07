@@ -15,7 +15,9 @@ services:
     preDeployCommand: alembic upgrade head
     startCommand: gunicorn -k gthread --threads 4 --timeout 120 wsgi:app
     envVars:
-      - key: GEMINI_API_KEY
+      - key: GEMINI_RELAY_URL
+        sync: false
+      - key: GEMINI_RELAY_TOKEN
         sync: false
       - key: DEFAULT_GEMINI_MODEL
         value: gemini-3.5-flash-lite

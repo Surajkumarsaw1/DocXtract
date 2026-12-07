@@ -9,7 +9,7 @@ from app.db import ExtractionResult, Job, SessionLocal
 from app.gemini_client import TABLE_EXTRACTION_PROMPT, ExampleImage, QuotaExhaustedError, extract
 from app.logging_config import get_logger, log
 from app.schemas import CUSTOM_SCHEMA_NAME, get_schema
-from app.storage import download_image
+from app.storage import create_download_url
 
 logger = get_logger("tasks")
 
@@ -36,26 +36,26 @@ def process_job(job_id: str) -> None:
 
         started = time.monotonic()
         try:
-            image_bytes = download_image(job.image_key)
+            image_url = create_download_url(job.image_key)
             mime_type = mimetypes.guess_type(job.image_key)[0] or "image/jpeg"
             schema = get_schema(job.schema_name, job.custom_fields)
 
             example = None
             if job.example_image_key:
-                example_bytes = download_image(job.example_image_key)
+                example_url = create_download_url(job.example_image_key)
                 example_mime_type = mimetypes.guess_type(job.example_image_key)[0] or "image/jpeg"
                 example = ExampleImage(
-                    image_bytes=example_bytes,
+                    image_url=example_url,
                     mime_type=example_mime_type,
                     expected_output=job.example_expected_output or "(see field values shown in the image)",
                 )
 
             if job.schema_name == CUSTOM_SCHEMA_NAME:
                 result = extract(
-                    image_bytes, mime_type, job.model_name, schema, prompt=TABLE_EXTRACTION_PROMPT, example=example
+                    image_url, mime_type, job.model_name, schema, prompt=TABLE_EXTRACTION_PROMPT, example=example
                 )
             else:
-                result = extract(image_bytes, mime_type, job.model_name, schema, example=example)
+                result = extract(image_url, mime_type, job.model_name, schema, example=example)
 
             cleaned_data = clean_result(result.data)
 

@@ -12,8 +12,8 @@ configure_logging()
 app = Flask(__name__, template_folder="app/templates", static_folder="app/static")
 app.register_blueprint(api)
 
-# Per-IP request budget on the extraction endpoints — a shared GEMINI_API_KEY
-# means one scripted client can otherwise exhaust the whole service's quota
+# Per-IP request budget on the extraction endpoints — a shared Gemini relay
+# key means one scripted client can otherwise exhaust the whole service's quota
 # (see docs/reviews/security-review.md finding 4).
 app.config["RATELIMIT_STORAGE_URI"] = Config.REDIS_URL
 limiter.init_app(app)

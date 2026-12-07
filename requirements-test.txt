@@ -1,3 +1,4 @@
 -r requirements.txt
+-r gemini_relay/requirements.txt
 pytest>=8.3.4
 requests>=2.32.3
