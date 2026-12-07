@@ -9,3 +9,4 @@ _private/
 supabase/.temp/
 *.log
 .claude/scheduled_tasks.lock
+.copilot/

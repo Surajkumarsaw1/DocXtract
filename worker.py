@@ -15,7 +15,7 @@ import logging
 from rq import SimpleWorker
 
 from app.logging_config import configure_logging, get_logger, log
-from app.queue import redis_conn
+from app.queue import enqueue_due_retries, redis_conn
 from app.reconcile import requeue_stale_jobs
 from app.retention import delete_expired_jobs
 
@@ -34,6 +34,12 @@ if __name__ == "__main__":
     deleted_count = delete_expired_jobs()
     if deleted_count:
         log(logger, logging.INFO, "worker.retention_deleted", count=deleted_count)
+
+    # Retries whose backoff has elapsed since the last tick: this burst worker
+    # runs without RQ's scheduler, so nothing else would re-enqueue them.
+    retried_count = enqueue_due_retries()
+    if retried_count:
+        log(logger, logging.INFO, "worker.retries_enqueued", count=retried_count)
 
     worker = SimpleWorker(["extraction"], connection=redis_conn)
     log(logger, logging.INFO, "worker.burst_start")

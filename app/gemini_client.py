@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -6,6 +7,9 @@ from urllib.request import Request, urlopen
 from pydantic import BaseModel
 
 from app.config import Config
+from app.logging_config import get_logger, log
+
+logger = get_logger("gemini_client")
 
 _RETRY_DELAY_RE = re.compile(r"^(\d+(?:\.\d+)?)s$")
 
@@ -85,6 +89,7 @@ class ExampleImage(BaseModel):
 
 class ExtractionResponse(BaseModel):
     data: dict
+    model_used: str
     input_tokens: int | None
     output_tokens: int | None
 
@@ -102,6 +107,31 @@ def extract(
     if not Config.GEMINI_RELAY_TOKEN:
         raise RuntimeError("GEMINI_RELAY_TOKEN is not configured")
 
+    # 503 UNAVAILABLE ("model is currently experiencing high demand") is
+    # per-model capacity on Google's side, so another model usually answers
+    # right away while the busy one would need minutes of backoff. Only 503
+    # falls back: 429 is quota (handled below / by RQ), 4xx is our request,
+    # and other 5xx aren't capacity signals. If every model is busy the last
+    # 503 propagates and RQ's Retry backoff takes over as before.
+    models = [model_name] + [m for m in Config.GEMINI_FALLBACK_MODELS if m != model_name]
+    for i, model in enumerate(models):
+        try:
+            return _extract_with_model(image_url, mime_type, model, schema, prompt, example)
+        except GeminiRelayError as exc:
+            if exc.code != 503 or i == len(models) - 1:
+                raise
+            log(logger, logging.WARNING, "gemini.model_unavailable", model=model, fallback=models[i + 1])
+    raise AssertionError("unreachable")  # loop always returns or raises
+
+
+def _extract_with_model(
+    image_url: str,
+    mime_type: str,
+    model_name: str,
+    schema: type[BaseModel],
+    prompt: str,
+    example: ExampleImage | None,
+) -> ExtractionResponse:
     payload = {
         "model": model_name,
         "image_url": image_url,
@@ -148,6 +178,7 @@ def extract(
 
     return ExtractionResponse(
         data=data,
+        model_used=model_name,
         input_tokens=relay_response.get("input_tokens"),
         output_tokens=relay_response.get("output_tokens"),
     )
