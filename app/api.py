@@ -128,6 +128,7 @@ def index():
         allowed_extensions=sorted(Config.ALLOWED_EXTENSIONS),
         max_upload_mb=Config.MAX_UPLOAD_MB,
         default_fields=list(InvoiceExtraction.model_fields.keys()),
+        retention_days=Config.JOB_RETENTION_DAYS,
     )
 
 

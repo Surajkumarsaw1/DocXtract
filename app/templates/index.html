@@ -3,126 +3,245 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Document Extraction</title>
+  <title>DocXtract — Bills &amp; invoices to CSV</title>
+  <meta name="description" content="Upload a bill or invoice photo and get clean, structured data you can download as CSV.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M10 9h8l4 4v10a1 1 0 0 1-1 1H10a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M12.5 17h7M12.5 20.5h5' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  <main>
-    <header class="page-header">
-      <h1>Document Extraction</h1>
-      <p class="page-subtitle">Upload an invoice image and get structured, editable fields back.</p>
-    </header>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/" aria-label="DocXtract home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+        </span>
+        <span class="brand-name">DocXtract</span>
+      </a>
+      <span class="topbar-tag">Bills &amp; invoices → CSV</span>
+    </div>
+  </header>
 
-    <form
-      id="upload-form"
-      class="apple-card"
-      data-allowed-extensions="{{ allowed_extensions | join(',') }}"
-      data-max-upload-mb="{{ max_upload_mb }}"
-    >
-      <div class="field field-inline">
-        <input type="checkbox" id="bulk-toggle">
-        <label for="bulk-toggle" class="checkbox-label">
-          Bulk upload (up to {{ max_bulk_files }} files at once)
-        </label>
-      </div>
+  <main class="container">
+    <section class="page-header">
+      <h1>Extract data from bills</h1>
+      <p class="page-subtitle">Upload a photo of a bill or invoice and get clean, structured data you can download as CSV.</p>
+    </section>
 
-      <div class="field">
-        <label for="file-input" id="file-input-label">Document</label>
-        <div id="dropzone" class="dropzone">
-          <input type="file" id="file-input" name="file" accept=".png,.jpg,.jpeg,.webp" required>
-          <p class="dropzone-hint">
-            Drag and drop, or click to browse — {{ allowed_extensions | join(', ') }},
-            up to {{ max_upload_mb }}MB
-          </p>
-          <div id="file-preview-list" class="file-preview-list" hidden></div>
-        </div>
-        <p id="file-validation-error" class="validation-error" hidden></p>
-      </div>
+    <div class="workspace">
+    <section class="card upload-card" aria-label="Upload">
 
-      <div class="field">
-        <label for="fields-input">
-          Fields to extract (optional) — comma, tab, or newline separated.
-          Leave blank to use the default invoice fields:
-          {{ default_fields | join(', ') }}.
-        </label>
-        <textarea
-          id="fields-input"
-          name="fields"
-          rows="3"
-          placeholder="SL&#9;DATE&#9;VEHICLE NO.&#9;WEIGHT&#9;RATE&#9;TOTAL&#9;HSD&#9;CASH&#9;AC&#9;SHORTAGE&#9;COMMISSION&#9;BALANCE&#9;FROM&#9;TO"
-        ></textarea>
-        <p class="field-hint">
-          Column headers in the result are lowercased, with spaces and
-          punctuation replaced by underscores (e.g. "Vehicle No." becomes
-          "vehicle_no"). In bulk mode, these fields and the sample image
-          below apply to every file in the batch, not per-file.
-        </p>
-      </div>
-
-      <details id="example-details">
-        <summary>Add a sample image + expected output (optional, improves accuracy)</summary>
-
+      <form
+        id="upload-form"
+        class="card-body"
+        data-allowed-extensions="{{ allowed_extensions | join(',') }}"
+        data-max-upload-mb="{{ max_upload_mb }}"
+      >
         <div class="field">
-          <label for="example-file-input">
-            Sample image — a similar document you already know the correct values for.
-            Used for this submission only — not saved for future uploads.
-          </label>
-          <div id="example-dropzone" class="dropzone">
-            <input type="file" id="example-file-input" name="example_file" accept=".png,.jpg,.jpeg,.webp">
-            <p class="dropzone-hint">
-              Drag and drop, or click to browse — {{ allowed_extensions | join(', ') }},
-              up to {{ max_upload_mb }}MB
-            </p>
-            <div id="example-file-preview-list" class="file-preview-list" hidden></div>
+          <div class="field-head">
+            <label for="file-input" id="file-input-label" class="label">Document</label>
+            <div class="switch-row">
+              <input type="checkbox" id="bulk-toggle" class="switch" role="switch">
+              <label for="bulk-toggle" class="switch-label">Bulk upload <span class="text-muted">(up to {{ max_bulk_files }})</span></label>
+            </div>
           </div>
-          <p id="example-file-validation-error" class="validation-error" hidden></p>
+          <div id="dropzone" class="dropzone dropzone-hero">
+            <input type="file" id="file-input" name="file" class="dropzone-input" accept=".png,.jpg,.jpeg,.webp" required>
+            <div class="dropzone-prompt" aria-hidden="true">
+              <span class="dropzone-icon">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+              </span>
+              <span class="dropzone-cta">Choose files</span>
+              <p class="dropzone-title">or drop them here</p>
+              <p class="dropzone-hint">{{ allowed_extensions | join(', ') | upper }} · up to {{ max_upload_mb }} MB</p>
+            </div>
+            <div id="file-preview-list" class="file-preview-list" hidden></div>
+          </div>
+          <p id="file-validation-error" class="validation-error" role="alert" hidden></p>
+          <div class="samples">
+            <span class="samples-label">No bill handy? Try one:</span>
+            <div class="samples-list">
+              {% for file, label, fields in [
+                ("sample-tax-invoice.jpg", "Invoice", ""),
+                ("sample-freight-register.jpg", "Freight log", "SL, DATE, VEHICLE NO., WEIGHT, RATE, TOTAL"),
+                ("sample-receipt.jpg", "Receipt", ""),
+              ] %}
+              <button type="button" class="sample-btn"
+                data-sample="{{ url_for('static', filename='samples/' ~ file) }}"
+                data-fields="{{ fields }}"
+                title="{{ 'Loads the image and sets columns: ' ~ fields if fields else 'Loads the image with the standard invoice fields' }}">
+                <img src="{{ url_for('static', filename='samples/thumbs/' ~ file) }}" alt="" width="28" height="28" loading="lazy">
+                <span>{{ label }}</span>
+              </button>
+              {% endfor %}
+            </div>
+          </div>
         </div>
 
         <div class="field">
-          <label for="example-output-input">
-            Expected output for the sample (optional) — no required format, plain
-            text works. "field: value" is just a convenient style, not a rule — a
-            full sentence explaining how you read a tricky field works just as well.
-          </label>
-          <textarea
-            id="example-output-input"
-            name="example_expected_output"
-            rows="4"
-            placeholder="field: value — explanation if the mapping isn't obvious"
-          ></textarea>
+          <div class="field-head">
+            <label for="fields-entry" class="label">Fields to extract</label>
+            <div class="field-head-actions">
+              <span id="fields-count" class="tag">Optional</span>
+              <button type="button" id="fields-clear" class="link-btn" hidden>Clear all</button>
+            </div>
+          </div>
+          <div id="fields-box" class="tag-input">
+            <ul id="fields-tags" class="tag-input-list" aria-label="Selected fields"></ul>
+            <input
+              type="text"
+              id="fields-entry"
+              class="tag-input-entry"
+              autocomplete="off"
+              spellcheck="false"
+              enterkeyhint="done"
+              aria-describedby="fields-hint"
+              placeholder="Type a column name, e.g. Vehicle No., and press Enter"
+            >
+          </div>
+          <textarea id="fields-input" name="fields" hidden></textarea>
+          <div id="fields-hint" class="field-hint">
+            <p><kbd>Enter</kbd> or <kbd>,</kbd> to add · paste a list to add many at once</p>
+            <div id="fields-defaults" class="fields-defaults">
+              <p id="fields-defaults-text">Leave empty to use the standard invoice fields:</p>
+              <ul class="chip-list" aria-label="Standard invoice fields">
+                {% for f in default_fields %}<li><button type="button" class="chip chip-add" data-field="{{ f }}"><span aria-hidden="true">+</span> {{ f }}</button></li>{% endfor %}
+              </ul>
+            </div>
+          </div>
         </div>
-      </details>
 
-      <button type="submit" class="btn-primary">Extract</button>
-    </form>
+        <details id="example-details" class="disclosure">
+          <summary>
+            <span>
+              <span class="disclosure-title">Improve accuracy with a sample</span>
+              <span class="disclosure-sub">Optional — one document with known answers</span>
+            </span>
+          </summary>
 
-    <div id="upload-progress-container" hidden>
-      <div id="upload-progress-bar"><div id="upload-progress-fill"></div></div>
-      <p id="upload-progress-label"></p>
-    </div>
+          <div class="disclosure-body">
+            <div class="field">
+              <label for="example-file-input" class="label">Sample image</label>
+              <p class="field-hint">A similar document with values you know are correct. Used only for this submission (every file, in bulk mode) — not reused later.</p>
+              <div id="example-dropzone" class="dropzone dropzone-compact">
+                <input type="file" id="example-file-input" name="example_file" class="dropzone-input" accept=".png,.jpg,.jpeg,.webp">
+                <div class="dropzone-prompt" aria-hidden="true">
+                  <p class="dropzone-title">Drop a sample here or <span class="text-link">browse</span></p>
+                  <p class="dropzone-hint">{{ allowed_extensions | join(', ') | upper }} · up to {{ max_upload_mb }} MB</p>
+                </div>
+                <div id="example-file-preview-list" class="file-preview-list" hidden></div>
+              </div>
+              <p id="example-file-validation-error" class="validation-error" role="alert" hidden></p>
+            </div>
 
-    <div id="status" class="status-badge" hidden>
-      <span id="status-icon" class="status-icon" aria-hidden="true"></span>
-      <span id="status-text"></span>
-    </div>
+            <div class="field">
+              <label for="example-output-input" class="label">Expected output for the sample</label>
+              <p class="field-hint">Any plain text works — “field: value” lines, or a sentence explaining how to read a tricky field.</p>
+              <textarea
+                id="example-output-input"
+                name="example_expected_output"
+                rows="4"
+                placeholder="total: 12,450 — the handwritten figure in the bottom-right box"
+              ></textarea>
+            </div>
+          </div>
+        </details>
 
-    <div id="bulk-summary" class="bulk-summary" hidden></div>
-    <ul id="bulk-status-list" hidden></ul>
+        <div class="form-actions">
+          <button type="submit" id="submit-btn" class="btn btn-primary">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span id="submit-label">Extract data</span>
+          </button>
+        </div>
+      </form>
+    </section>
 
-    <div id="result-toolbar" hidden>
-      <button type="button" id="download-csv-btn" class="btn-secondary">Download CSV</button>
-    </div>
+    <section id="results-card" class="card results-card" aria-labelledby="results-title">
+      <div class="card-header card-header-row">
+        <div>
+          <h2 id="results-title" class="card-title">Results</h2>
+          <p class="card-description">Review the extracted fields before downloading.</p>
+        </div>
+        <div id="result-toolbar" hidden>
+          <button type="button" id="download-csv-btn" class="btn btn-secondary">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+            <span id="download-csv-label">Download CSV</span>
+          </button>
+        </div>
+      </div>
 
-    <div id="result-container" class="apple-card" hidden>
-      <table id="result-table">
-        <thead></thead>
-        <tbody></tbody>
-      </table>
+      <div class="card-body results-body">
+        <div id="results-empty" class="empty-state">
+          <p class="empty-title">No results yet</p>
+          <p class="empty-text">Extracted data shows up here as a table you can check and download.</p>
+          <ol class="steps">
+            <li>
+              <span class="step-num" aria-hidden="true">1</span>
+              <span><strong>Choose bill photos</strong><br>One at a time, or up to {{ max_bulk_files }} with Bulk upload.</span>
+            </li>
+            <li>
+              <span class="step-num" aria-hidden="true">2</span>
+              <span><strong>Pick the columns</strong><br>Type the headings you need, or leave empty for standard invoice fields.</span>
+            </li>
+            <li>
+              <span class="step-num" aria-hidden="true">3</span>
+              <span><strong>Extract and download</strong><br>Review the table, then download it as CSV.</span>
+            </li>
+          </ol>
+        </div>
+
+        <div id="upload-progress-container" hidden>
+          <div id="upload-progress-bar"><div id="upload-progress-fill"></div></div>
+          <p id="upload-progress-label"></p>
+        </div>
+
+        <div id="status" class="status-badge" role="status" aria-live="polite" hidden>
+          <span id="status-icon" class="status-icon" aria-hidden="true"></span>
+          <span id="status-text"></span>
+        </div>
+
+        <div id="bulk-summary" class="bulk-summary" hidden></div>
+        <ul id="bulk-status-list" hidden></ul>
+
+        <div id="result-skeleton" class="skeleton" aria-hidden="true" hidden>
+          <div class="skeleton-row skeleton-head"><span></span><span></span><span></span><span></span></div>
+          <div class="skeleton-row"><span></span><span></span><span></span><span></span></div>
+          <div class="skeleton-row"><span></span><span></span><span></span><span></span></div>
+          <div class="skeleton-row"><span></span><span></span><span></span><span></span></div>
+        </div>
+
+        <div id="result-container" class="table-wrap" hidden>
+          <table id="result-table">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
     </div>
   </main>
+
+  <dialog id="image-viewer" class="viewer" aria-labelledby="viewer-title">
+    <div class="viewer-bar">
+      <span id="viewer-title" class="viewer-title"></span>
+      <span class="viewer-hint">Click the image to zoom</span>
+      <button type="button" id="viewer-close" class="viewer-close" aria-label="Close preview">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="viewer-body" class="viewer-body">
+      <img id="viewer-img" alt="">
+    </div>
+  </dialog>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <p>Uploaded files and results are deleted automatically after {{ retention_days }} days.</p>
+      <p>AI extraction can make mistakes — check important figures before using them.</p>
+    </div>
+  </footer>
 
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 
