@@ -1,5 +1,7 @@
 import polars as pl
 
+from app.schemas import BILL_COLUMN_NAMES, ITEM_COLUMN_NAMES
+
 _FORMULA_TRIGGER_CHARS = ("=", "+", "-", "@", "\t", "\r")
 
 
@@ -53,8 +55,11 @@ def result_to_rows(result: dict, field_order: list[str] | None = None) -> list[d
         rows = [dict(row) for row in result["rows"]] or [{}]
     else:
         line_items = result.get("line_items") or [{}]
-        header = {k: v for k, v in result.items() if k != "line_items"}
-        rows = [{**header, **item} for item in line_items]
+        header = {BILL_COLUMN_NAMES.get(k, k): v for k, v in result.items() if k != "line_items"}
+        rows = [
+            {**header, **{ITEM_COLUMN_NAMES.get(k, f"item_{k}"): v for k, v in item.items()}}
+            for item in line_items
+        ]
 
     if field_order:
         rows = [_reorder_row(row, field_order) for row in rows]

@@ -652,7 +652,7 @@ async function startPoll(jobId) {
       showSkeleton(false);
       setBusy(false);
       setJobStatus("done", `Extraction complete (model: ${data.model_used})`);
-      renderResult(data.result, data.field_order);
+      renderResult(data.rows ? { rows: data.rows } : data.result, data.field_order);
       showDownloadButton(withOwnerToken(`/api/v1/extract/${jobId}/csv`));
       return;
     }
@@ -751,7 +751,9 @@ function startBulkPoll(jobIds, files) {
         icon.className = "status-icon is-done";
         text.className = "status-text is-done";
         text.textContent = "Done";
-        rowsByJobId.set(jobId, data.result);
+        // data.rows are the CSV's own rows; data.result is the fallback for
+        // a server that predates them.
+        rowsByJobId.set(jobId, data.rows ? { rows: data.rows } : data.result);
         if (!bulkFieldOrder && data.field_order) {
           // Bulk uploads share one fields/example submission across the
           // whole batch (see app/api.py's _upload_shared_example), so every
@@ -942,7 +944,7 @@ function renderKeyValueTable(result, fieldOrder) {
     const valueCell = document.createElement("td");
     keyCell.textContent = key;
     valueCell.textContent =
-      typeof value === "object" ? JSON.stringify(value, null, 2) : value;
+      value === null || value === undefined ? "" : typeof value === "object" ? JSON.stringify(value, null, 2) : value;
     row.append(keyCell, valueCell);
     resultBody.appendChild(row);
   }

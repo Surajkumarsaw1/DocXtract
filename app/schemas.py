@@ -57,7 +57,26 @@ def get_field_order(schema_name: str, custom_fields: list[str] | None = None) ->
     schema = SCHEMAS.get(schema_name)
     if schema is None:
         return []
-    return [name for name in schema.model_fields if name != "line_items"]
+    fields = [name for name in schema.model_fields if name != "line_items"]
+    if "line_items" not in schema.model_fields:
+        return fields
+    # Flattened column order (see flatten_column): who/when, then the item,
+    # then the bill totals that repeat on every item row.
+    identity = [name for name in fields if name not in BILL_COLUMN_NAMES]
+    totals = [BILL_COLUMN_NAMES[name] for name in fields if name in BILL_COLUMN_NAMES]
+    return identity + list(ITEM_COLUMN_NAMES.values()) + totals
+
+
+# A bill with line items is flattened to one row per item, so bill-level
+# figures repeat on every row. These names say which level each column is,
+# so a line's amount isn't mistaken for the bill total (or summed 4x).
+BILL_COLUMN_NAMES = {"subtotal": "bill_subtotal", "tax": "bill_tax", "total_amount": "bill_total"}
+ITEM_COLUMN_NAMES = {
+    "description": "item_description",
+    "quantity": "item_quantity",
+    "unit_price": "item_unit_price",
+    "total": "item_amount",
+}
 
 
 def _custom_field_keys(field_labels: list[str]) -> list[str]:

@@ -13,8 +13,24 @@ def test_result_to_rows_flattens_line_items_with_header():
     rows = result_to_rows(result)
     assert len(rows) == 2
     assert rows[0]["vendor_name"] == "Acme"
-    assert rows[0]["description"] == "Widget"
-    assert rows[1]["description"] == "Gadget"
+    assert rows[0]["item_description"] == "Widget"
+    assert rows[0]["item_amount"] == 10
+    assert rows[1]["item_description"] == "Gadget"
+
+
+def test_result_to_rows_labels_bill_totals_and_orders_columns():
+    from app.schemas import get_field_order
+
+    result = {
+        "total_amount": 30, "subtotal": 25, "tax": 5, "vendor_name": "Acme",
+        "line_items": [{"total": 10, "quantity": 1, "unit_price": 10, "description": "Widget"}],
+    }
+    rows = result_to_rows(result, get_field_order("default_invoice_v1"))
+    assert list(rows[0]) == [
+        "vendor_name", "item_description", "item_quantity", "item_unit_price", "item_amount",
+        "bill_subtotal", "bill_tax", "bill_total",
+    ]
+    assert rows[0]["bill_total"] == 30
 
 
 def test_result_to_rows_no_line_items_yields_one_header_row():
