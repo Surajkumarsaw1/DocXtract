@@ -184,7 +184,7 @@ Storing token counts per result now costs nothing and gives you real cost data l
 ## 7. Environment variables (MVP)
 
 ```
-# Vercel Gemini relay only
+# Model relay only
 GEMINI_API_KEY=
 RELAY_SHARED_SECRET=
 RELAY_ALLOWED_IMAGE_HOST=

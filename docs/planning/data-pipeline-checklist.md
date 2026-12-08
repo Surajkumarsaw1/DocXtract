@@ -51,7 +51,7 @@ Audited against the actual code as of this commit. ✅ = implemented and verifie
 
 - ✅ **Structured logging added** (`app/logging_config.py`): JSON-formatted log lines to stdout, wired into `wsgi.py` (API process) and `worker.py` (burst worker), used at job lifecycle points in `app/api.py` and `app/tasks.py` (`extract.enqueued`, `job.processing`, `job.done`, `job.error`, etc.).
 - ✅ **PII-safe by design, not by scrubbing** — log calls only ever pass identifiers (`job_id`), status, model name, token counts, timing, and `error_type`/exception message. `result_json` (raw extracted document data — names, amounts, vendor info), `example_expected_output`, and raw file/image bytes are never passed to a log call anywhere in the codebase. This is enforced by convention (see the docstring in `app/logging_config.py` and `app/tasks.py`), not by an automated redaction filter — if a future log call is added carelessly (e.g. `log(..., result=job_result)`), nothing currently stops it from leaking PII into logs. Worth a lint rule or code-review checklist item if this grows.
-- ☐ No log aggregation/retention policy — logs currently just go to stdout (captured by Render/GitHub Actions run logs respectively). No structured log shipping to a queryable store, no retention/rotation policy stated.
+- ☐ No log aggregation/retention policy — logs currently just go to stdout (captured by the host's and CI's run logs). No structured log shipping to a queryable store, no retention/rotation policy stated.
 
 ---
 

@@ -46,7 +46,7 @@ Browser ──► Flask API ──► Postgres         job rows, results
   - A stale-job reconciler, so no job is left stuck.
 - **Security**, from a self-run [security review](docs/reviews/security-review.md) whose findings were then fixed:
   - per-job owner tokens to close an IDOR
-  - an allowlist for model overrides
+  - model overrides restricted to enabled models
   - rate limiting
   - real image validation instead of trusting extensions
   - CSV formula-injection guarding
