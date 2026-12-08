@@ -2,6 +2,8 @@
 
 **Turn photos of bills into clean, structured data.** Upload an invoice, receipt or handwritten register. You choose the fields you want, Gemini reads the image, and you get JSON back plus a CSV ready for a spreadsheet.
 
+**Live demo:** https://docxtract-api-wh41.onrender.com/ (free hosting: the first load can take about a minute while the server wakes up)
+
 <p>
   <img src="app/static/samples/sample-tax-invoice.jpg" alt="Sample tax invoice" width="32%">
   <img src="app/static/samples/sample-receipt.jpg" alt="Sample cafe receipt" width="24%">
