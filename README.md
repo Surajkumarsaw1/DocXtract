@@ -4,6 +4,8 @@
 
 **Live demo:** https://docxtract-api-wh41.onrender.com/ (free hosting: the first load can take about a minute while the server wakes up)
 
+<a href="https://docxtract-api-wh41.onrender.com/"><img src="docs/images/app-screenshot.png" alt="DocXtract extracting fields from a sample invoice into a table" width="100%"></a>
+
 <p>
   <img src="app/static/samples/sample-tax-invoice.jpg" alt="Sample tax invoice" width="32%">
   <img src="app/static/samples/sample-receipt.jpg" alt="Sample cafe receipt" width="24%">
