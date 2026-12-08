@@ -24,19 +24,18 @@
 ## Architecture
 
 ```
-Browser ──► Flask API (Render) ──► Postgres (Supabase)   job rows, results
-                 │                 Object storage         uploaded images
-                 │                 Redis + RQ (Upstash)   job queue
+Browser ──► Flask API ──► Postgres         job rows, results
+                 │         Object storage   uploaded images
+                 │         Redis + RQ       job queue
                  ▼
-         Worker (GitHub Actions cron + in-request fast path)
-                 │  signed, short-lived image URL
+              Worker
+                 │
                  ▼
-         Gemini relay (Vercel, Mumbai) ──► Gemini API
+           Model service ──► Gemini API
 ```
 
 - **Asynchronous by design.** Uploads return a job ID straight away, and a queue worker does the slow model call.
-- **Runs entirely on free tiers.** No free host offers an always-on worker, so the worker runs in burst mode on a 5-minute GitHub Actions cron. While the API is awake, an in-process fast path also drains the queue, so jobs usually finish in seconds.
-- **The Gemini key lives in one place.** A small stateless relay on Vercel holds the API key. The main backend sends it a shared secret and a short-lived signed URL for the image, and nothing else.
+- **Runs entirely on free tiers.** The worker runs in short scheduled bursts, and while the API is awake an in-process fast path also drains the queue, so jobs usually finish in seconds.
 
 ## Engineering highlights
 
@@ -63,7 +62,7 @@ Browser ──► Flask API (Render) ──► Postgres (Supabase)   job rows, r
 
 ## Tech stack
 
-Python · Flask · RQ · PostgreSQL (SQLAlchemy, Alembic) · Redis · S3-compatible storage (boto3) · Google Gemini (structured output) · Polars · Docker · GitHub Actions · Render · Vercel · HTML/CSS/JS
+Python · Flask · RQ · PostgreSQL (SQLAlchemy, Alembic) · Redis · S3-compatible storage (boto3) · Google Gemini (structured output) · Polars · Docker · GitHub Actions · HTML/CSS/JS
 
 ## API
 
@@ -85,7 +84,7 @@ Quick start:
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env      # fill in Supabase, Upstash and relay values
+cp .env.example .env      # fill in your own values
 alembic upgrade head && python init_db.py
 python wsgi.py            # API + frontend on :5000
 python worker.py          # in a second terminal: process queued jobs
