@@ -6,7 +6,10 @@ services:
     plan: free
     region: singapore
     branch: main
-    buildCommand: pip install -r requirements.txt
+    # Install from the fully pinned, hashed lockfile for reproducible builds.
+    # requirements.txt stays the source of intent; regenerate requirements.lock
+    # from it (see the header in that file) whenever deps change.
+    buildCommand: pip install --require-hashes -r requirements.lock
     # Pre-deploy commands only run on paid web services — on the current
     # free plan, Render silently ignores this field and migrations must be
     # run manually (see README's "Database migrations" section) until the
