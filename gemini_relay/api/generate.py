@@ -1,13 +1,12 @@
 import hmac
+import http.client
 import ipaddress
 import json
 import os
 import socket
+import ssl
 from http.server import BaseHTTPRequestHandler
-from typing import Any
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -25,10 +24,7 @@ class RelayFailure(Exception):
         super().__init__(message)
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        del args, kwargs
-        return None
+_CONNECT_TIMEOUT = 15
 
 
 def _required_string(payload: dict, key: str) -> str:
@@ -38,29 +34,87 @@ def _required_string(payload: dict, key: str) -> str:
     return value
 
 
-def _is_public_ip(host: str) -> bool:
-    """Resolve host and require every address to be public, to stop an allowed
-    hostname from pointing (e.g. via DNS rebinding) at a private, loopback,
-    link-local, or cloud-metadata address."""
+def _ip_is_public(addr: str) -> bool:
+    """True only if addr is a routable public address. Rejects loopback,
+    private, link-local (incl. the 169.254.169.254 cloud-metadata endpoint),
+    reserved, multicast, and unspecified ranges."""
+    ip = ipaddress.ip_address(addr)
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _resolve_public_ips(host: str) -> list[str]:
+    """Resolve host ONCE and return the validated public IPs to pin the
+    connection to. SSRF defence: we must connect to an address we validated,
+    not let the HTTP client do a second, unchecked DNS lookup (which a DNS
+    rebinding attack could point at an internal address between our check and
+    the connection). Returns [] if resolution fails or ANY resolved address is
+    non-public (fail closed: one bad address rejects the host outright)."""
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
     except socket.gaierror:
-        return False
-    addrs = {info[4][0] for info in infos}
-    if not addrs:
-        return False
-    for addr in addrs:
-        ip = ipaddress.ip_address(addr)
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
-            return False
-    return True
+        return []
+    addrs = []
+    seen = set()
+    for info in infos:
+        addr = info[4][0]
+        if addr in seen:
+            continue
+        seen.add(addr)
+        if not _ip_is_public(addr):
+            return []  # any non-public address disqualifies the whole host
+        addrs.append(addr)
+    return addrs
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that connects to a pre-validated IP while keeping the
+    real hostname for TLS SNI, certificate verification, and the Host header.
+    This is the OWASP-recommended 'connect to the validated IP' pattern."""
+
+    def __init__(self, host: str, pinned_ip: str, **kwargs):
+        super().__init__(host, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        # Open the socket to the validated IP, not a freshly resolved one.
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        if self._tunnel_host:
+            self._tunnel()
+        # server_hostname = self.host keeps SNI + cert validation on the real
+        # name, so TLS still verifies against the hostname (default context
+        # verifies certs and checks the hostname).
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+
+
+def _fetch_pinned(host: str, pinned_ip: str, path: str) -> bytes:
+    conn = _PinnedHTTPSConnection(
+        host,
+        pinned_ip,
+        port=443,
+        timeout=_CONNECT_TIMEOUT,
+        context=ssl.create_default_context(),
+    )
+    try:
+        # Raw http.client issues exactly one request and never follows
+        # redirects, so a 3xx cannot bounce us to another host.
+        conn.request("GET", path, headers={"Accept": "image/*", "Host": host})
+        response = conn.getresponse()
+        status = response.status
+        if status >= 300:
+            raise RelayFailure(502, "could not fetch the signed image URL")
+        content_length = response.getheader("Content-Length")
+        if content_length and int(content_length) > MAX_IMAGE_BYTES:
+            raise RelayFailure(413, "image exceeds the relay size limit")
+        return response.read(MAX_IMAGE_BYTES + 1)
+    finally:
+        conn.close()
 
 
 def _download_image(url: str) -> bytes:
@@ -71,26 +125,34 @@ def _download_image(url: str) -> bytes:
     # our own app; the allowlist is defence in depth, not the primary control.
     if parsed.scheme != "https" or not parsed.hostname or parsed.hostname.lower() != allowed_host:
         raise RelayFailure(400, "image URL host is not allowed")
-    # Even for the allowed host, refuse if it resolves to a non-public address.
-    if not _is_public_ip(parsed.hostname):
+
+    # Resolve once and validate; connect only to those pinned addresses.
+    pinned_ips = _resolve_public_ips(parsed.hostname)
+    if not pinned_ips:
         raise RelayFailure(400, "image URL host is not allowed")
 
-    opener = build_opener(_NoRedirect())
-    request = Request(url, headers={"Accept": "image/*"})
-    try:
-        with opener.open(request, timeout=15) as response:
-            content_length = response.headers.get("Content-Length")
-            if content_length and int(content_length) > MAX_IMAGE_BYTES:
-                raise RelayFailure(413, "image exceeds the relay size limit")
-            data = response.read(MAX_IMAGE_BYTES + 1)
-    except HTTPError as exc:
-        raise RelayFailure(502, "could not fetch the signed image URL") from exc
-    except URLError as exc:
-        raise RelayFailure(502, "could not fetch the signed image URL") from exc
+    # Preserve the full path + query (presigned URLs carry their signature in
+    # the query string); rebuild from the parsed, validated components.
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
 
-    if len(data) > MAX_IMAGE_BYTES:
-        raise RelayFailure(413, "image exceeds the relay size limit")
-    return data
+    # Try each validated IP in turn (handles IPv4/IPv6 or multi-edge hosts).
+    # Fail CLOSED: if every validated address fails we raise, never falling
+    # back to an unpinned fetch that would re-open the DNS-rebinding hole.
+    last_error: Exception | None = None
+    for pinned_ip in pinned_ips:
+        try:
+            data = _fetch_pinned(parsed.hostname, pinned_ip, path)
+            if len(data) > MAX_IMAGE_BYTES:
+                raise RelayFailure(413, "image exceeds the relay size limit")
+            return data
+        except RelayFailure:
+            raise  # size / status failures are definitive, not worth retrying
+        except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
+            last_error = exc
+            continue
+    raise RelayFailure(502, "could not fetch the signed image URL") from last_error
 
 
 def _request_content(payload: dict) -> list:
