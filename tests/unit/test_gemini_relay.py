@@ -90,6 +90,52 @@ def test_relay_rejects_image_urls_from_untrusted_hosts(monkeypatch):
         generate._download_image("https://169.254.169.254/latest/meta-data/")
 
 
+def _fake_getaddrinfo(*addrs):
+    def _resolver(host, port, *args, **kwargs):
+        return [(2, 1, 6, "", (addr, port)) for addr in addrs]
+
+    return _resolver
+
+
+def test_relay_rejects_allowed_host_that_resolves_to_private_ip(monkeypatch):
+    # DNS-rebinding defence: even the allowlisted host is rejected if it resolves
+    # to a non-public address (e.g. the cloud metadata endpoint), and the fetch
+    # must never be attempted.
+    monkeypatch.setenv("RELAY_ALLOWED_IMAGE_HOST", "storage.example")
+    monkeypatch.setattr(generate.socket, "getaddrinfo", _fake_getaddrinfo("169.254.169.254"))
+
+    def _should_not_run(*args, **kwargs):
+        raise AssertionError("pinned fetch must not run for a non-public address")
+
+    monkeypatch.setattr(generate, "_fetch_pinned", _should_not_run)
+
+    with pytest.raises(generate.RelayFailure, match="image URL host is not allowed"):
+        generate._download_image("https://storage.example/object.png?sig=abc")
+
+
+def test_relay_pins_connection_to_validated_public_ip(monkeypatch):
+    # Happy path: allowlisted host resolving to a public IP is fetched by
+    # connecting to that exact (pinned) address, with the hostname preserved.
+    monkeypatch.setenv("RELAY_ALLOWED_IMAGE_HOST", "storage.example")
+    monkeypatch.setattr(generate.socket, "getaddrinfo", _fake_getaddrinfo("93.184.216.34"))
+
+    calls = {}
+
+    def _fake_fetch(host, pinned_ip, path):
+        calls["host"] = host
+        calls["pinned_ip"] = pinned_ip
+        calls["path"] = path
+        return b"image-bytes"
+
+    monkeypatch.setattr(generate, "_fetch_pinned", _fake_fetch)
+
+    data = generate._download_image("https://storage.example/object.png?sig=abc")
+    assert data == b"image-bytes"
+    assert calls["host"] == "storage.example"
+    assert calls["pinned_ip"] == "93.184.216.34"
+    assert calls["path"] == "/object.png?sig=abc"
+
+
 def test_relay_rejects_requests_without_shared_secret(monkeypatch):
     monkeypatch.setenv("RELAY_SHARED_SECRET", "expected")
     headers = Message()
