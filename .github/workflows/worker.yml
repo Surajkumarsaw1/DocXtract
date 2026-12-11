@@ -5,6 +5,11 @@ on:
     - cron: "*/5 * * * *"
   workflow_dispatch: {}
 
+# Least privilege: this workflow only checks out the repo and runs the worker,
+# which talks to external services via secrets. It never writes to the repo.
+permissions:
+  contents: read
+
 jobs:
   run-worker:
     runs-on: ubuntu-latest

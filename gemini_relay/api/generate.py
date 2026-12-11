@@ -1,6 +1,8 @@
 import hmac
+import ipaddress
 import json
 import os
+import socket
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -36,10 +38,41 @@ def _required_string(payload: dict, key: str) -> str:
     return value
 
 
+def _is_public_ip(host: str) -> bool:
+    """Resolve host and require every address to be public, to stop an allowed
+    hostname from pointing (e.g. via DNS rebinding) at a private, loopback,
+    link-local, or cloud-metadata address."""
+    try:
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        return False
+    addrs = {info[4][0] for info in infos}
+    if not addrs:
+        return False
+    for addr in addrs:
+        ip = ipaddress.ip_address(addr)
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            return False
+    return True
+
+
 def _download_image(url: str) -> bytes:
     parsed = urlparse(url)
     allowed_host = os.environ.get("RELAY_ALLOWED_IMAGE_HOST", "").lower()
+    # Exact-host allowlist: scheme must be https and the hostname must match the
+    # single configured object-storage host. These image URLs are presigned by
+    # our own app; the allowlist is defence in depth, not the primary control.
     if parsed.scheme != "https" or not parsed.hostname or parsed.hostname.lower() != allowed_host:
+        raise RelayFailure(400, "image URL host is not allowed")
+    # Even for the allowed host, refuse if it resolves to a non-public address.
+    if not _is_public_ip(parsed.hostname):
         raise RelayFailure(400, "image URL host is not allowed")
 
     opener = build_opener(_NoRedirect())
