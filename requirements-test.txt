@@ -1,4 +1,4 @@
 -r requirements.txt
 -r gemini_relay/requirements.txt
-pytest>=8.3.4
-requests>=2.32.3
+pytest>=9.2.0
+requests>=2.34.2
