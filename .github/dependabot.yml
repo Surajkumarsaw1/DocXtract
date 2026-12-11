@@ -1,0 +1,29 @@
+version: 2
+
+# Dependabot version updates: opens PRs to keep dependencies current.
+# Note: a pip PR here edits requirements.txt only. requirements.lock must then
+# be regenerated (see its header) before merging; the security.yml lock-sync
+# check will fail until you do, which is the intended reminder.
+
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      python-deps:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "pip"
+    directory: "/gemini_relay"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
